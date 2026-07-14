@@ -58,4 +58,76 @@ describe('KubeListTool', () => {
     expect(result).toBe(diagnostics);
     expect(diagSpy).toHaveBeenCalledWith(client);
   });
+
+  it('lists namespaced replicasets via apps API', async () => {
+    const items = [{ metadata: { name: 'nginx-abc', namespace: 'default' } }];
+    const listNamespacedReplicaSet = jest.fn().mockResolvedValue({ items });
+    client = {
+      apps: { listNamespacedReplicaSet },
+    } as unknown as KubernetesClient;
+
+    const result = await tool.execute(
+      { resourceType: 'replicaset', namespace: 'default', labelSelector: 'app=nginx' },
+      client,
+    );
+
+    expect(result).toEqual(items);
+    expect(listNamespacedReplicaSet).toHaveBeenCalledWith({
+      namespace: 'default',
+      labelSelector: 'app=nginx',
+      fieldSelector: undefined,
+    });
+  });
+
+  it('lists replicasets across all namespaces when namespace is omitted', async () => {
+    const items = [{ metadata: { name: 'nginx-abc', namespace: 'prod' } }];
+    const listReplicaSetForAllNamespaces = jest.fn().mockResolvedValue({ items });
+    client = {
+      apps: { listReplicaSetForAllNamespaces },
+    } as unknown as KubernetesClient;
+
+    const result = await tool.execute({ resourceType: 'replicaset' }, client);
+
+    expect(result).toEqual(items);
+    expect(listReplicaSetForAllNamespaces).toHaveBeenCalledWith({
+      labelSelector: undefined,
+      fieldSelector: undefined,
+    });
+  });
+
+  it('lists namespaced jobs via batch API', async () => {
+    const items = [{ metadata: { name: 'backup', namespace: 'jobs' } }];
+    const listNamespacedJob = jest.fn().mockResolvedValue({ items });
+    client = {
+      batch: { listNamespacedJob },
+    } as unknown as KubernetesClient;
+
+    const result = await tool.execute(
+      { resourceType: 'job', namespace: 'jobs', fieldSelector: 'status.successful=1' },
+      client,
+    );
+
+    expect(result).toEqual(items);
+    expect(listNamespacedJob).toHaveBeenCalledWith({
+      namespace: 'jobs',
+      labelSelector: undefined,
+      fieldSelector: 'status.successful=1',
+    });
+  });
+
+  it('lists jobs across all namespaces when namespace is omitted', async () => {
+    const items = [{ metadata: { name: 'backup', namespace: 'jobs' } }];
+    const listJobForAllNamespaces = jest.fn().mockResolvedValue({ items });
+    client = {
+      batch: { listJobForAllNamespaces },
+    } as unknown as KubernetesClient;
+
+    const result = await tool.execute({ resourceType: 'job' }, client);
+
+    expect(result).toEqual(items);
+    expect(listJobForAllNamespaces).toHaveBeenCalledWith({
+      labelSelector: undefined,
+      fieldSelector: undefined,
+    });
+  });
 });

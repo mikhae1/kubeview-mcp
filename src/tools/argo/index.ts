@@ -9,3 +9,4 @@ export {
 export { ArgoListTool } from './ArgoListTool.js';
 export { ArgoLogsTool } from './ArgoLogsTool.js';
 export { ArgoGetTool } from './ArgoGetTool.js';
+export { ArgoCronListTool } from './ArgoCronListTool.js';

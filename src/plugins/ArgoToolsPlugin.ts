@@ -2,7 +2,13 @@ import { MCPServer } from '../server/MCPServer.js';
 import { KubernetesClient } from '../kubernetes/KubernetesClient.js';
 import { KubernetesToolsPlugin } from './KubernetesToolsPlugin.js';
 import winston from 'winston';
-import { type ArgoBaseTool, ArgoListTool, ArgoLogsTool, ArgoGetTool } from '../tools/argo/index.js';
+import {
+  type ArgoBaseTool,
+  ArgoListTool,
+  ArgoLogsTool,
+  ArgoGetTool,
+  ArgoCronListTool,
+} from '../tools/argo/index.js';
 import { BaseToolsPlugin } from './BaseToolsPlugin.js';
 
 /**
@@ -14,7 +20,7 @@ export class ArgoToolsPlugin extends BaseToolsPlugin<ArgoBaseTool> {
   private kubernetesPlugin?: KubernetesToolsPlugin;
 
   protected createToolInstances(): ArgoBaseTool[] {
-    return [new ArgoListTool(), new ArgoLogsTool(), new ArgoGetTool()];
+    return [new ArgoListTool(), new ArgoLogsTool(), new ArgoGetTool(), new ArgoCronListTool()];
   }
 
   static getCommandNames(): string[] {

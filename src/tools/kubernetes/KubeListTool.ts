@@ -18,7 +18,7 @@ export class KubeListTool implements BaseTool {
   tool: Tool = {
     name: 'kube_list',
     description:
-      'List Kubernetes resources by type with common selectors (supports: [pod, service, deployment, node, namespace, persistentvolume, persistentvolumeclaim, secret, configmap]). If resourceType is omitted, returns a consolidated cluster overview with diagnostics and actionable insights across supported resources.',
+      'List Kubernetes resources by type with common selectors (supports: [pod, service, deployment, node, role, clusterrole, rolebinding, clusterrolebinding, replicaset, statefulset, daemonset, job, cronjob, hpa, pdb, endpoints, endpointslice, resourcequota, limitrange, namespace, persistentvolume, persistentvolumeclaim, secret, configmap]). If resourceType is omitted, returns a consolidated cluster overview with diagnostics and actionable insights across supported resources.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -277,22 +277,94 @@ export class KubeListTool implements BaseTool {
         } as any);
         return (res as any)?.items ?? [];
       }
-      // Not yet consolidated to operations; throw clear error for now
       case 'replicaset':
-      case 'statefulset':
-      case 'daemonset':
-      case 'job':
-      case 'cronjob':
-      case 'hpa':
-      case 'pdb':
-      case 'endpoints':
-      case 'endpointslice':
-      case 'resourcequota':
-      case 'limitrange': {
-        throw new Error(
-          `Listing for resourceType "${resourceType}" not implemented in kube_list yet`,
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.apps.listNamespacedReplicaSet(opts as any),
+          (opts) => client.apps.listReplicaSetForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
         );
-      }
+      case 'statefulset':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.apps.listNamespacedStatefulSet(opts as any),
+          (opts) => client.apps.listStatefulSetForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'daemonset':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.apps.listNamespacedDaemonSet(opts as any),
+          (opts) => client.apps.listDaemonSetForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'job':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.batch.listNamespacedJob(opts as any),
+          (opts) => client.batch.listJobForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'cronjob':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.batch.listNamespacedCronJob(opts as any),
+          (opts) => client.batch.listCronJobForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'hpa':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.autoscaling.listNamespacedHorizontalPodAutoscaler(opts as any),
+          (opts) => client.autoscaling.listHorizontalPodAutoscalerForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'pdb':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.policy.listNamespacedPodDisruptionBudget(opts as any),
+          (opts) => client.policy.listPodDisruptionBudgetForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'endpoints':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.core.listNamespacedEndpoints(opts as any),
+          (opts) => client.core.listEndpointsForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'endpointslice':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.discovery.listNamespacedEndpointSlice(opts as any),
+          (opts) => client.discovery.listEndpointSliceForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'resourcequota':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.core.listNamespacedResourceQuota(opts as any),
+          (opts) => client.core.listResourceQuotaForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
+      case 'limitrange':
+        return this.listNamespacedOrAll(
+          namespaceFilter,
+          (opts) => client.core.listNamespacedLimitRange(opts as any),
+          (opts) => client.core.listLimitRangeForAllNamespaces(opts as any),
+          labelSelectorFilter,
+          fieldSelectorFilter,
+        );
       default:
         throw new Error(`Unsupported resourceType: ${resourceType}`);
     }
@@ -417,6 +489,29 @@ export class KubeListTool implements BaseTool {
       insights: insights,
       generatedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * List a namespaced resource in one namespace or across all namespaces.
+   */
+  private async listNamespacedOrAll(
+    namespace: string | undefined,
+    listNamespaced: (opts: {
+      namespace: string;
+      labelSelector?: string;
+      fieldSelector?: string;
+    }) => Promise<{ items?: unknown[] } | unknown>,
+    listAllNamespaces: (opts: {
+      labelSelector?: string;
+      fieldSelector?: string;
+    }) => Promise<{ items?: unknown[] } | unknown>,
+    labelSelector?: string,
+    fieldSelector?: string,
+  ): Promise<unknown[]> {
+    const res = namespace
+      ? await listNamespaced({ namespace, labelSelector, fieldSelector })
+      : await listAllNamespaces({ labelSelector, fieldSelector });
+    return (res as any)?.items ?? [];
   }
 
   /**
