@@ -11,8 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Update to fix security issues**
-- **Update package-lock.json to reflect version bump from 1.9.0 to 1.9.1 and 1.9.2 for kubeview-mcp.**
-
+- **Update package-lock.json to reflect version bump**
 
 ## [1.9.2] - 2026-06-13
 
