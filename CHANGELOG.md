@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.4] - 2026-07-14
+
+### Changed
+- **Update .gitignore to include .envrc and bump version to 1.9.3 in package-lock.json**
+
+### Removed
+- **Remove pre-commit hook and enhance KubeListTool functionality by adding support for listing ReplicaSets and Jobs across namespaces. Update ArgoToolsPlugin to include ArgoCronListTool and adjust KubeListTool's resource type descriptions.**
+
+
 ## [1.9.3] - 2026-06-21
 
 ### Changed
