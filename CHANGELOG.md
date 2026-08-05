@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.5] - 2026-08-05
+
+### Changed
+- **Updates for @emnapi/wasi-threads, brace-expansion, @hono/node-server, @modelcontextprotocol/sdk, body-parser, and fast-uri.**
+
+
 ## [1.9.4] - 2026-07-14
 
 ### Changed
@@ -14,7 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - **Remove pre-commit hook and enhance KubeListTool functionality by adding support for listing ReplicaSets and Jobs across namespaces. Update ArgoToolsPlugin to include ArgoCronListTool and adjust KubeListTool's resource type descriptions.**
-
 
 ## [1.9.3] - 2026-06-21
 
