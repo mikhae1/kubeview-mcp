@@ -34,6 +34,13 @@ jest.mock('@modelcontextprotocol/server', () => ({
     connect: jest.fn(),
     close: jest.fn(),
   })),
+  acceptedContent: jest.fn(),
+  createRequestStateCodec: jest.fn(() => ({
+    mint: jest.fn(),
+    verify: jest.fn(),
+  })),
+  inputRequired: Object.assign(jest.fn(), { elicit: jest.fn() }),
+  isInputRequiredResult: jest.fn(() => false),
 }));
 
 jest.mock('@modelcontextprotocol/server/stdio', () => ({

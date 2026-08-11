@@ -5,7 +5,7 @@
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8+-blue)](https://www.typescriptlang.org/)
 
-**KubeView** is a read-only [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server that lets AI agents (Cursor, Claude Code, Codex CLI, Gemini CLI, etc.) safely inspect, diagnose, and debug Kubernetes clusters. It covers Kubernetes core, Helm, Argo Workflows, and Argo CD.
+**KubeView** is a read-oriented [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server that lets AI agents (Cursor, Claude Code, Codex CLI, Gemini CLI, etc.) inspect, diagnose, and debug Kubernetes clusters. It covers Kubernetes core, Helm, Argo Workflows, and Argo CD. The `kube_exec` and `kube_port` tools can create workload-side effects and are approval-gated when `MCP_MODE=code`.
 
 > Read more: [Evicting MCP tool calls from your Kubernetes cluster](https://dev.to/mikhae1/evicting-mcp-tool-calls-from-your-kubernetes-cluster-428k)
 
@@ -14,7 +14,7 @@
 ## ✨ Features
 
 - **🧠 Code Mode** – Sandboxed TypeScript runtime for complex reasoning and multi-step workflows.
-- **🛡️ Read-Only & Safe** – Zero write access; sensitive data masking for production clusters.
+- **🛡️ Guarded Code Mode** – Sandboxed code cannot invoke exec or port-forward; each top-level invocation requires exact, interactive approval.
 - **☸️ Kubernetes** – List/get resources, fetch metrics, stream logs and events, exec into containers, diagnose network issues.
 - **📦 Helm (API-first)** – Inspect releases, values, manifests, and history via the Kubernetes API with CLI fallback.
 - **🐙 Argo Ecosystem** – Manage Argo Workflows and Argo CD via the Kubernetes API or CLI.
@@ -70,6 +70,7 @@ Add to your `mcpServers` config (Cursor, Claude Desktop, etc.):
 | `MCP_HTTP_JSON_RESPONSE` | Prefer JSON responses over SSE                 | `false`          |
 | `MCP_ALLOWED_HOSTS`      | Comma-separated Host allowlist for HTTP mode   | local defaults   |
 | `MCP_ALLOWED_ORIGINS`    | Comma-separated Origin allowlist for HTTP mode | unset            |
+| `KUBE_MCP_FORCE_VM_SANDBOX` | Force the standalone runtime to use `node:vm` | unset         |
 
 ### Streamable HTTP Mode
 
@@ -107,8 +108,8 @@ Notes:
 | `kube_get`     | Describe a specific resource (all K8s types supported)   |
 | `kube_metrics` | Fetch CPU/memory metrics for nodes and pods              |
 | `kube_logs`    | Fetch or stream container logs                           |
-| `kube_exec`    | Execute commands inside containers                       |
-| `kube_port`    | Port-forward to pods or services                         |
+| `kube_exec`    | Execute commands inside containers (approval-gated in code mode) |
+| `kube_port`    | Port-forward to pods or services (approval-gated in code mode)   |
 | `kube_net`     | Run in-cluster network diagnostics                       |
 
 ### Helm
@@ -143,7 +144,7 @@ Notes:
 
 Inspired by [Code execution with MCP](https://www.anthropic.com/engineering/code-execution-with-mcp), KubeView ships a sandboxed code runtime for agents to explore the API and run complex workflows.
 
-- **MCP Bridge** – All registered MCP tools are callable from within `run_code`.
+- **MCP Bridge** – Read-oriented Kubernetes, Helm, and Argo tools are callable from within `run_code`; `kube_exec` and `kube_port` are deliberately absent.
 - **Dynamic TypeScript Definitions** – Tool schemas are auto-converted to a typed `global.d.ts`, preventing hallucinated parameters.
 - **Tool Discovery** – `tools.search()` and `tools.list()` let agents find capabilities at runtime without loading the full schema.
 - **Sandboxed Execution** – Locked-down Node.js `vm` environment with access only to `console` and the `tools` global.
@@ -153,6 +154,15 @@ Enable code-only mode:
 ```json
 "env": { "MCP_MODE": "code" }
 ```
+
+In this mode the MCP surface contains exactly `run_code`, `kube_exec`, and `kube_port`. Sandboxed code cannot discover or call the latter two, including through `tools.call()` or qualified aliases. Instead, an agent must invoke either as a top-level MCP tool. The server then asks the client to show the exact namespace, pod or service, command or ports, bind address, and timeouts; execution proceeds only after `{ "approved": true }` is returned for that exact argument digest. Approval state is HMAC-protected with a process-random key, expires after ten minutes, and fails closed on cancellation, malformed input, changed arguments, invalid state, or missing elicitation capability. Approval is per invocation, not per session. A retry routed to a different process also fails closed. The MCP client is trusted to present elicitation to a human.
+
+Standalone and direct CLI code paths have no trusted MCP approval UI, so they always deny `kube_exec` and `kube_port`.
+
+### Sandbox runtimes
+
+- Normal MCP `run_code` and direct CLI `run_code` use the existing `node:vm` sandbox.
+- The standalone `npm run code-mode` launcher uses pinned `isolated-vm` 6.1.2 only on Node.js 24 and starts its child runtime with `--no-node-snapshot`. Node 20, 22, odd releases such as 25, Node 26, `KUBE_MCP_FORCE_VM_SANDBOX=1`, a missing launch flag, or an initialization failure use `node:vm` with a warning on initialization failure.
 
 ### Built-in `code-mode` Prompt
 

@@ -39,11 +39,18 @@ function unwrapMcpToolResult(result) {
 
 // Create run_code tool instance for CLI usage
 function createRunCodeToolForCLI() {
+  const deniedCodeModeTools = new Set(['kube_exec', 'kube_port']);
   // Create a minimal tool executor that can call the other CLI commands
   const toolExecutor = async (toolName, args) => {
     // For CLI usage, we'll simulate calling other tools by creating instances
     // This is a simplified version - in a real implementation we'd want to reuse the plugin instances
     try {
+      const normalizedToolName = toolName.includes('__') ? toolName.split('__').pop() : toolName;
+      if (deniedCodeModeTools.has(normalizedToolName)) {
+        throw new Error(
+          `Tool '${normalizedToolName}' cannot run inside CLI run_code because no interactive MCP approval context is available.`,
+        );
+      }
       let result;
       if (toolName.startsWith('helm_')) {
         result = await HelmToolsPlugin.executeCommand(toolName, args);
@@ -62,6 +69,7 @@ function createRunCodeToolForCLI() {
   };
 
   const runCodeTool = new RunCodeTool();
+  runCodeTool.setDeniedTools(deniedCodeModeTools);
   runCodeTool.setToolExecutor(toolExecutor);
 
   // Set up available tools for the run_code tool description

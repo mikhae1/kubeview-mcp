@@ -16,6 +16,7 @@ import { CodeModeConfig } from '../utils/CodeModeConfig.js';
 import { getToolNamespace, toCamelCase, formatToolAccessor } from '../utils/toolNamespaces.js';
 import type { ToolNamespace } from '../utils/toolNamespaces.js';
 import { isMcpToolResult } from '../utils/McpToolResult.js';
+import { normalizeQualifiedToolName } from '../security/SensitiveToolApproval.js';
 
 const runCodeInputSchema = z.object({
   code: z.string().describe('TypeScript code to execute via the sandboxed runtime'),
@@ -53,6 +54,7 @@ export class RunCodeTool {
   private readonly manifestPath: string;
   private cachedManifest: ManifestEntry[] | null = null;
   private toolExecutor?: ToolExecutor;
+  private readonly deniedToolNames = new Set<string>();
   private readonly descriptionBuilder = new ToolDescriptionBuilder();
   private readonly config: CodeModeConfig['sandbox'];
 
@@ -73,6 +75,18 @@ export class RunCodeTool {
    */
   public setToolExecutor(executor: ToolExecutor): void {
     this.toolExecutor = executor;
+  }
+
+  /** Deny selected tools inside generated code and omit them from discovery/type metadata. */
+  public setDeniedTools(toolNames: Iterable<string>): void {
+    this.deniedToolNames.clear();
+    for (const toolName of toolNames) {
+      this.deniedToolNames.add(normalizeQualifiedToolName(toolName));
+    }
+    if (this.cachedManifest) {
+      this.cachedManifest = this.filterDeniedTools(this.cachedManifest);
+    }
+    this.tool.description = this.buildDescription();
   }
 
   private createToolDefinition(): Tool {
@@ -369,7 +383,7 @@ return await tools.helm.get({
    * Build a list of tool metadata from the manifest.
    */
   private buildToolMetadata(manifest: ManifestEntry[]): ToolMetadata[] {
-    return manifest.flatMap((entry) =>
+    return this.filterDeniedTools(manifest).flatMap((entry) =>
       entry.tools.map((tool) => ({
         server: entry.server,
         name: tool.name,
@@ -545,6 +559,12 @@ return await tools.helm.get({
   }
 
   private async invokeTool(qualifiedName: string, args: unknown): Promise<any> {
+    const toolName = normalizeQualifiedToolName(qualifiedName);
+    if (this.deniedToolNames.has(toolName)) {
+      throw new Error(
+        `Tool '${toolName}' cannot run inside run_code. Call the guarded top-level '${toolName}' MCP tool so the user can approve it.`,
+      );
+    }
     if (!this.toolExecutor) {
       throw new Error('Tool executor not available');
     }
@@ -649,12 +669,14 @@ ${namespaceDefs}
     this.cachedManifest = [
       {
         server: 'local',
-        tools: tools.map((t) => ({
-          name: t.name,
-          qualifiedName: t.name, // In code mode, we might want to use the name as is or prefixed
-          description: t.description,
-          inputSchema: t.inputSchema as unknown as NormalizedSchema, // We'll handle the schema conversion in jsonSchemaToTs
-        })),
+        tools: tools
+          .filter((tool) => !this.deniedToolNames.has(normalizeQualifiedToolName(tool.name)))
+          .map((t) => ({
+            name: t.name,
+            qualifiedName: t.name, // In code mode, we might want to use the name as is or prefixed
+            description: t.description,
+            inputSchema: t.inputSchema as unknown as NormalizedSchema, // We'll handle the schema conversion in jsonSchemaToTs
+          })),
       },
     ];
     // Rebuild description now that tools are available
@@ -768,10 +790,20 @@ ${namespaceDefs}
     if (this.cachedManifest) return this.cachedManifest;
     try {
       const raw = readFileSync(this.manifestPath, 'utf-8');
-      this.cachedManifest = JSON.parse(raw) as ManifestEntry[];
+      this.cachedManifest = this.filterDeniedTools(JSON.parse(raw) as ManifestEntry[]);
       return this.cachedManifest;
     } catch {
       return [];
     }
+  }
+
+  private filterDeniedTools(manifest: ManifestEntry[]): ManifestEntry[] {
+    if (this.deniedToolNames.size === 0) return manifest;
+    return manifest.map((entry) => ({
+      ...entry,
+      tools: entry.tools.filter(
+        (tool) => !this.deniedToolNames.has(normalizeQualifiedToolName(tool.name)),
+      ),
+    }));
   }
 }

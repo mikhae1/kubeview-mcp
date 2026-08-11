@@ -16,6 +16,13 @@ import { ArgoCDToolsPlugin } from './plugins/ArgoCDToolsPlugin.js';
 import { RunCodeTool } from './tools/RunCodeTool.js';
 import { loadCodeModeConfig } from './utils/CodeModeConfig.js';
 import { VERSION } from './version.js';
+import {
+  SENSITIVE_CODE_MODE_TOOL_NAMES,
+  isSensitiveCodeModeToolName,
+  normalizeQualifiedToolName,
+  sensitiveToolApprovalGuard,
+  withSensitiveToolAnnotations,
+} from './security/SensitiveToolApproval.js';
 
 export { VERSION };
 
@@ -52,17 +59,33 @@ async function configureCodeModeServer(server: MCPServer): Promise<void> {
   await loadOptionalPlugins(internalServer);
 
   const toolExecutor = async (qualifiedName: string, args: unknown) => {
-    const toolName = qualifiedName.includes('__')
-      ? qualifiedName.split('__').pop()!
-      : qualifiedName;
+    const toolName = normalizeQualifiedToolName(qualifiedName);
+    if (isSensitiveCodeModeToolName(toolName)) {
+      throw new Error(
+        `Tool '${toolName}' cannot run inside run_code. Call the guarded top-level '${toolName}' MCP tool so the user can approve it.`,
+      );
+    }
     return internalServer.executeTool(toolName, args);
   };
 
   const runCodeTool = new RunCodeTool(config.sandbox);
+  runCodeTool.setDeniedTools(SENSITIVE_CODE_MODE_TOOL_NAMES);
   runCodeTool.setToolExecutor(toolExecutor);
   runCodeTool.setTools(internalServer.getTools());
 
   server.registerTool(runCodeTool.tool, (params) => runCodeTool.execute(params));
+  for (const toolName of SENSITIVE_CODE_MODE_TOOL_NAMES) {
+    const tool = internalServer.getTools().find((candidate) => candidate.name === toolName);
+    if (!tool) {
+      throw new Error(`Code mode requires sensitive tool '${toolName}', but it was not registered`);
+    }
+
+    server.registerTool(withSensitiveToolAnnotations(tool), (params, context) =>
+      sensitiveToolApprovalGuard.authorizeAndExecute(toolName, params, context, () =>
+        internalServer.executeTool(toolName, params),
+      ),
+    );
+  }
   server.registerResource({
     uri: 'file:///sys/global.d.ts',
     name: 'Global Type Definitions',
@@ -145,7 +168,7 @@ export async function createServerForMode(
 function getReadyMessage(mode: MCPMode): string {
   switch (mode) {
     case 'code':
-      return 'KubeView MCP is running in code-mode. Only `run_code` tool exposed; code can call all Kubernetes/Helm/Argo tools.';
+      return 'KubeView MCP is running in code-mode. `run_code` plus approval-gated `kube_exec` and `kube_port` tools are exposed.';
     case 'tools':
       return 'KubeView MCP is running in tools-mode. Only Kubernetes/Helm/Argo tools exposed.';
     case 'all':

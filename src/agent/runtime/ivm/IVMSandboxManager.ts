@@ -57,7 +57,8 @@ export class IVMSandboxManager implements SandboxRuntime {
     }
   }
 
-  private async initialize(): Promise<void> {
+  /** Initialize eagerly so the runtime factory can safely fall back on native isolate failures. */
+  public async initialize(): Promise<void> {
     if (this.initialized) {
       return;
     }

@@ -9,6 +9,7 @@ import {
   toBridgeConfig,
   type CodeModeConfig,
 } from '../agent/config/CodeModeConfig.js';
+import { SENSITIVE_CODE_MODE_TOOL_NAMES } from '../security/SensitiveToolApproval.js';
 
 interface CliOptions {
   code?: string;
@@ -69,6 +70,9 @@ Available namespaces in sandbox:
   tools.kubernetes.*, tools.helm.*, tools.argo.*, tools.argocd.*, tools.other.*
   tools.list(), tools.search(), tools.help(), tools.call(), tools.servers()
   fs.readFile(), fs.writeFile(), fs.listDir(), fs.exists()
+
+Security:
+  kube_exec and kube_port are unavailable because standalone code mode has no trusted MCP approval UI.
 `);
 }
 
@@ -119,6 +123,7 @@ async function main(): Promise<void> {
   const bridge = new MCPBridge(toBridgeConfig(config), {
     enablePII: config.enablePII,
     logger,
+    deniedTools: SENSITIVE_CODE_MODE_TOOL_NAMES,
   });
   await bridge.initialize();
 

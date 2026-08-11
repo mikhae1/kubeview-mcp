@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Code-mode sensitive-tool approval**: expose `kube_exec` and `kube_port` as approval-gated top-level tools while preventing `run_code` and standalone code paths from discovering or invoking them.
+
 ### Changed
 - **MCP 2026-07-28 support**: migrate to the split TypeScript SDK v2 packages and require Node.js 20 or newer.
 - **Stateless protocol core**: serve modern Streamable HTTP requests with `createMcpHandler`, fresh per-request servers, discovery, header validation, and cache hints; retain a stateless fallback for 2025-era HTTP clients.
 - **Modern stdio negotiation**: use `serveStdio` so the default transport can negotiate 2026 or legacy protocol eras.
+- **Standalone sandbox runtime**: pin `isolated-vm` to 6.1.2 and enable it only for the Node.js 24 launcher with `--no-node-snapshot`, retaining the `node:vm` fallback elsewhere.
 
 ### Removed
 - **Sessionful HTTP mode** and `MCP_HTTP_STATELESS`; HTTP is stateless by design under the 2026 protocol core.

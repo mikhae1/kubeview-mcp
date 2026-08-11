@@ -219,7 +219,12 @@ describe('MCPServer Integration Tests', () => {
 
       const resultData = JSON.parse(parsedResponse.result.content[0].text);
       expect(resultData.pods).toHaveLength(2);
-      expect(mockHandler).toHaveBeenCalledWith({ namespace: 'default' });
+      expect(mockHandler).toHaveBeenCalledWith(
+        { namespace: 'default' },
+        expect.objectContaining({
+          mcpReq: expect.objectContaining({ method: 'tools/call' }),
+        }),
+      );
     });
 
     it('should execute the built-in plan_step tool', async () => {

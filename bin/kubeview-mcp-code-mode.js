@@ -37,14 +37,13 @@ function runCodeMode() {
   const cliPath = ensureBuild();
   // Pass all arguments to the CLI
   const args = process.argv.slice(2);
+  const nodeMajor = Number.parseInt(process.versions.node.split('.')[0] || '', 10);
+  const nodeArgs = nodeMajor === 24 ? ['--no-node-snapshot', cliPath, ...args] : [cliPath, ...args];
 
-  const child = spawn('node', [cliPath, ...args], {
+  const child = spawn('node', nodeArgs, {
     cwd: projectRoot,
     stdio: 'inherit',
-    env: {
-      ...process.env,
-      KUBE_MCP_FORCE_VM_SANDBOX: '1',
-    },
+    env: process.env,
   });
 
   child.on('close', (code) => {

@@ -93,7 +93,7 @@
     "@modelcontextprotocol/core": "^2.0.0",
     "@modelcontextprotocol/node": "^2.0.0",
     "@modelcontextprotocol/server": "^2.0.0",
-    "isolated-vm": "^6.0.2",
+    "isolated-vm": "6.1.2",
     "typescript": "^5.8.3",
     "winston": "^3.17.0",
     "zod": "^4.4.3"

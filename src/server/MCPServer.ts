@@ -1,8 +1,10 @@
 import {
   Server,
+  isInputRequiredResult,
   type LoggingLevel,
   type Resource,
   type ResourceTemplateType,
+  type ServerContext,
   type Tool,
   type Transport,
 } from '@modelcontextprotocol/server';
@@ -14,6 +16,7 @@ import { isSensitiveMaskEnabled, maskObjectDeep } from '../utils/SensitiveData.j
 import { isMcpToolResult } from '../utils/McpToolResult.js';
 import { PlanStepTool } from '../tools/meta/PlanStepTool.js';
 import { StringDecoder } from 'node:string_decoder';
+import { sensitiveToolApprovalGuard } from '../security/SensitiveToolApproval.js';
 
 const LOG_LEVEL_ORDER: LoggingLevel[] = [
   'debug',
@@ -112,7 +115,7 @@ export interface MCPPlugin {
  */
 interface ToolEntry {
   tool: Tool;
-  handler: (params: any) => Promise<any>;
+  handler: (params: any, context?: ServerContext) => Promise<any>;
 }
 
 /**
@@ -178,6 +181,9 @@ export class MCPServer {
           resources: {},
           prompts: {},
           logging: {},
+        },
+        requestState: {
+          verify: sensitiveToolApprovalGuard.requestStateVerifier,
         },
       },
     );
@@ -356,6 +362,10 @@ export class MCPServer {
                 tools: {},
                 resources: {},
                 prompts: {},
+                logging: {},
+              },
+              requestState: {
+                verify: sensitiveToolApprovalGuard.requestStateVerifier,
               },
             },
           );
@@ -409,7 +419,7 @@ export class MCPServer {
     });
 
     // Handle tool execution
-    this.server.setRequestHandler('tools/call', async (request) => {
+    this.server.setRequestHandler('tools/call', async (request, context) => {
       const toolEntry = this.tools.get(request.params.name);
 
       if (!toolEntry) {
@@ -426,8 +436,11 @@ export class MCPServer {
       });
 
       try {
-        const result = await toolEntry.handler(request.params.arguments);
+        const result = await toolEntry.handler(request.params.arguments, context);
 
+        if (isInputRequiredResult(result)) {
+          return result;
+        }
         if (isMcpToolResult(result)) {
           return result;
         }
@@ -527,7 +540,10 @@ export class MCPServer {
   /**
    * Register a tool with the MCP server
    */
-  public registerTool(tool: Tool, handler: (params: any) => Promise<any>): void {
+  public registerTool(
+    tool: Tool,
+    handler: (params: any, context?: ServerContext) => Promise<any>,
+  ): void {
     if (this.tools.has(tool.name)) {
       this.logger.warn(`Tool already registered: ${tool.name}, overwriting`);
     }

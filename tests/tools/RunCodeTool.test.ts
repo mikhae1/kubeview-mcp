@@ -97,6 +97,43 @@ describe('RunCodeTool', () => {
     expect(mockExecutor).toHaveBeenCalledWith('test__tool', { arg: 'value' });
   });
 
+  it('hides and executor-denies approval-gated tools inside run_code', async () => {
+    const tool = new RunCodeTool(undefined, '/path/does/not/exist');
+    const mockExecutor = jest.fn().mockResolvedValue({ ok: true });
+    tool.setDeniedTools(['kube_exec', 'kube_port']);
+    tool.setToolExecutor(mockExecutor);
+    tool.setTools([
+      { name: 'kube_list', inputSchema: { type: 'object' } },
+      { name: 'kube_exec', inputSchema: { type: 'object' } },
+      { name: 'kube_port', inputSchema: { type: 'object' } },
+    ]);
+
+    const discovery = await tool.execute({
+      code: `return {
+        listed: tools.list(),
+        execSearch: tools.search('kube_exec'),
+        portHelp: tools.help('kube_port'),
+        execHelper: typeof tools.kubernetes.exec,
+        portHelper: typeof tools.kubernetes.port,
+      };`,
+    });
+    expect((discovery as any).result).toMatchObject({
+      execSearch: [],
+      portHelp: null,
+      execHelper: 'undefined',
+      portHelper: 'undefined',
+    });
+    expect(JSON.stringify((discovery as any).result.listed)).not.toContain('kube_exec');
+    expect(JSON.stringify((discovery as any).result.listed)).not.toContain('kube_port');
+
+    const bypass = await tool.execute({
+      code: `return tools.call('cluster__kube_exec', { podName: 'api-0', command: 'id' });`,
+    });
+    expect((bypass as any).success).toBe(false);
+    expect((bypass as any).error.message).toContain('guarded top-level');
+    expect(mockExecutor).not.toHaveBeenCalled();
+  });
+
   it('provides tools.search helper for discovery', async () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'run-code-tool-'));
     const manifestPath = path.join(tmpDir, 'manifest.json');

@@ -2,6 +2,7 @@ import { Client, type ListToolsResult, type Tool } from '@modelcontextprotocol/c
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { Logger } from 'winston';
 import { PIITokenizer } from '../security/PIITokenizer.js';
+import { normalizeQualifiedToolName } from '../../security/SensitiveToolApproval.js';
 
 export interface MCPServerConfig {
   name: string;
@@ -22,6 +23,7 @@ export interface MCPBridgeOptions {
   enablePII?: boolean;
   logger?: Logger;
   defaultTimeoutMs?: number;
+  deniedTools?: readonly string[];
 }
 
 export class MCPBridge {
@@ -100,7 +102,9 @@ export class MCPBridge {
   }
 
   public getRegisteredTools(): ToolRegistration[] {
-    return Array.from(this.toolRegistry.values());
+    return Array.from(this.toolRegistry.values()).filter(
+      (registration) => !this.isToolDenied(registration.toolName),
+    );
   }
 
   public getToolMetadata(qualifiedName: string): ToolRegistration | undefined {
@@ -112,13 +116,20 @@ export class MCPBridge {
   }
 
   public listToolsForServer(serverName: string): Tool[] {
-    return this.toolDiscoveryCache.get(serverName) ?? [];
+    return (this.toolDiscoveryCache.get(serverName) ?? []).filter(
+      (tool) => !this.isToolDenied(tool.name),
+    );
   }
 
   public async callTool<T = any>(qualifiedName: string, args: any): Promise<T> {
     const registration = this.toolRegistry.get(qualifiedName);
     if (!registration) {
       throw new Error(`Tool ${qualifiedName} not found`);
+    }
+    if (this.isToolDenied(registration.toolName)) {
+      throw new Error(
+        `Tool '${registration.toolName}' cannot run inside standalone code mode because no interactive approval context is available.`,
+      );
     }
 
     const client = this.clients.get(registration.server);
@@ -171,5 +182,12 @@ export class MCPBridge {
           reject(err);
         });
     });
+  }
+
+  private isToolDenied(toolName: string): boolean {
+    const normalized = normalizeQualifiedToolName(toolName);
+    return (this.options.deniedTools ?? []).some(
+      (deniedTool) => normalizeQualifiedToolName(deniedTool) === normalized,
+    );
   }
 }
