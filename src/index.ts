@@ -4,7 +4,8 @@
  * Main entry point for the Model Context Protocol server.
  */
 
-import { Resource } from '@modelcontextprotocol/sdk/types.js';
+import { Resource } from '@modelcontextprotocol/server';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { MCPServer } from './server/MCPServer.js';
 import { StreamableHttpRuntime } from './server/StreamableHttpRuntime.js';
 import { loadTransportConfig } from './server/TransportConfig.js';
@@ -119,8 +120,11 @@ async function configureAllModeServer(server: MCPServer): Promise<void> {
   });
 }
 
-export async function createServerForMode(mode: MCPMode): Promise<MCPServer> {
-  const server = new MCPServer();
+export async function createServerForMode(
+  mode: MCPMode,
+  options: ConstructorParameters<typeof MCPServer>[0] = {},
+): Promise<MCPServer> {
+  const server = new MCPServer(options);
 
   switch (mode) {
     case 'code':
@@ -159,7 +163,10 @@ export async function main(): Promise<void> {
 
     if (transportConfig.transport === 'http') {
       const runtime = new StreamableHttpRuntime(transportConfig.http, {
-        createAppServer: () => createServerForMode(mode),
+        createAppServer: () =>
+          createServerForMode(mode, {
+            skipGracefulShutdown: true,
+          }),
       });
       await runtime.start();
 
@@ -168,8 +175,33 @@ export async function main(): Promise<void> {
       return;
     }
 
-    const server = await createServerForMode(mode);
-    await server.start();
+    const stdio = serveStdio(
+      async () => {
+        const server = await createServerForMode(mode, {
+          skipTransportErrorHandling: true,
+          skipGracefulShutdown: true,
+        });
+        server.logStartupBegin();
+
+        const sdkServer = server.getServer();
+        const previousOnClose = sdkServer.onclose;
+        sdkServer.onclose = () => {
+          previousOnClose?.();
+          void server.cleanupAfterTransportClose();
+        };
+
+        server.logStartupSuccess();
+        return sdkServer;
+      },
+      {
+        onerror: (error) => console.error('MCP stdio transport error:', error),
+      },
+    );
+    const closeStdio = async () => {
+      await stdio.close();
+    };
+    process.once('SIGINT', () => void closeStdio());
+    process.once('SIGTERM', () => void closeStdio());
     console.error(getReadyMessage(mode));
   } catch (error) {
     console.error('Failed to start MCP server:', error);

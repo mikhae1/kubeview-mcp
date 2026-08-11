@@ -1,4 +1,4 @@
-import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Tool } from '@modelcontextprotocol/server';
 import { BaseTool, CommonSchemas } from './BaseTool.js';
 import { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
 import { MetricOperations } from '../../kubernetes/resources/MetricOperations.js';

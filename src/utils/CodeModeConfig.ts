@@ -10,14 +10,14 @@ export const CodeModeConfigSchema = z.object({
       memoryLimitMb: z.number().default(256),
       timeoutMs: z.number().default(5000),
     })
-    .default({}),
+    .prefault({}),
   servers: z
     .array(
       z.object({
         name: z.string(),
         command: z.string(),
         args: z.array(z.string()).optional(),
-        env: z.record(z.string()).optional(),
+        env: z.record(z.string(), z.string()).optional(),
         timeoutMs: z.number().optional(),
       }),
     )

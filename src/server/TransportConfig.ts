@@ -4,7 +4,6 @@ export interface StreamableHttpConfig {
   host: string;
   port: number;
   path: string;
-  stateless: boolean;
   jsonResponse: boolean;
   allowedHosts?: string[];
   allowedOrigins?: string[];
@@ -79,7 +78,6 @@ export function loadTransportConfig(env: NodeJS.ProcessEnv = process.env): Trans
       host,
       port: parsePort(env.MCP_HTTP_PORT, DEFAULT_HTTP_PORT),
       path,
-      stateless: parseBoolean(env.MCP_HTTP_STATELESS, false),
       jsonResponse: parseBoolean(env.MCP_HTTP_JSON_RESPONSE, false),
       allowedHosts,
       allowedOrigins,

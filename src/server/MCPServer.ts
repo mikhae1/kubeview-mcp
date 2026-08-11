@@ -1,21 +1,13 @@
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
-  CallToolRequestSchema,
-  ListResourcesRequestSchema,
-  ListResourceTemplatesRequestSchema,
-  ListToolsRequestSchema,
-  ReadResourceRequestSchema,
-  ListPromptsRequestSchema,
-  GetPromptRequestSchema,
-  LoggingLevel,
-  LoggingLevelSchema,
-  SetLevelRequestSchema,
-  Tool,
-  Resource,
-  ResourceTemplate,
-} from '@modelcontextprotocol/sdk/types.js';
+  Server,
+  type LoggingLevel,
+  type Resource,
+  type ResourceTemplateType,
+  type Tool,
+  type Transport,
+} from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { LoggingLevelSchema } from '@modelcontextprotocol/core';
 import winston from 'winston';
 import TransportStream from 'winston-transport';
 import { isSensitiveMaskEnabled, maskObjectDeep } from '../utils/SensitiveData.js';
@@ -132,7 +124,7 @@ interface PromptEntry {
   arguments?: Array<{ name: string; description?: string; required?: boolean }>;
   getMessages: (
     args?: Record<string, string>,
-  ) => Promise<Array<{ role: string; content: { type: string; text: string } }>>;
+  ) => Promise<Array<{ role: 'user' | 'assistant'; content: { type: 'text'; text: string } }>>;
 }
 
 /**
@@ -153,7 +145,7 @@ export class MCPServer {
   private clientLoggingLevel?: LoggingLevel;
   private tools: Map<string, ToolEntry> = new Map();
   private resources: Map<string, Resource> = new Map();
-  private resourceTemplates: Map<string, ResourceTemplate> = new Map();
+  private resourceTemplates: Map<string, ResourceTemplateType> = new Map();
   private plugins: Map<string, MCPPlugin> = new Map();
   private prompts: Map<string, PromptEntry> = new Map();
   private planStepTool?: PlanStepTool;
@@ -389,14 +381,14 @@ export class MCPServer {
    */
   private setupHandlers(): void {
     // Allow clients to request server log level for notifications
-    this.server.setRequestHandler(SetLevelRequestSchema, async (request) => {
+    this.server.setRequestHandler('logging/setLevel', async (request) => {
       this.clientLoggingLevel = request.params.level;
       this.logger.info(`Client logging level set to ${request.params.level}`);
       return {};
     });
 
     // Handle tool listing
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => {
+    this.server.setRequestHandler('tools/list', async () => {
       // Notify plugins that a new conversation has started. Most MCP clients
       // request tool listings at the start of a session.
       for (const plugin of this.plugins.values()) {
@@ -417,7 +409,7 @@ export class MCPServer {
     });
 
     // Handle tool execution
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    this.server.setRequestHandler('tools/call', async (request) => {
       const toolEntry = this.tools.get(request.params.name);
 
       if (!toolEntry) {
@@ -455,14 +447,14 @@ export class MCPServer {
     });
 
     // Handle resource listing
-    this.server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    this.server.setRequestHandler('resources/list', async () => {
       const resources = Array.from(this.resources.values());
       this.logger.debug(`Listing ${resources.length} resources`);
       return { resources };
     });
 
     // Handle resource reading
-    this.server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    this.server.setRequestHandler('resources/read', async (request) => {
       const resource = this.resources.get(request.params.uri);
 
       if (!resource) {
@@ -497,14 +489,14 @@ export class MCPServer {
     });
 
     // Handle resource template listing
-    this.server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => {
+    this.server.setRequestHandler('resources/templates/list', async () => {
       const templates = Array.from(this.resourceTemplates.values());
       this.logger.debug(`Listing ${templates.length} resource templates`);
       return { resourceTemplates: templates };
     });
 
     // Handle prompt listing
-    this.server.setRequestHandler(ListPromptsRequestSchema, async () => {
+    this.server.setRequestHandler('prompts/list', async () => {
       const prompts = Array.from(this.prompts.values()).map((entry) => ({
         name: entry.name,
         description: entry.description,
@@ -515,7 +507,7 @@ export class MCPServer {
     });
 
     // Handle prompt getting
-    this.server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    this.server.setRequestHandler('prompts/get', async (request) => {
       const promptEntry = this.prompts.get(request.params.name);
       if (!promptEntry) {
         const error = `Prompt not found: ${request.params.name}`;
@@ -720,6 +712,17 @@ export class MCPServer {
    * Stop the MCP server
    */
   public async stop(): Promise<void> {
+    await this.shutdown(true);
+  }
+
+  /**
+   * Release application resources after a per-request transport has already closed.
+   */
+  public async cleanupAfterTransportClose(): Promise<void> {
+    await this.shutdown(false);
+  }
+
+  private async shutdown(closeServer: boolean): Promise<void> {
     if (this.isShuttingDown) {
       return;
     }
@@ -742,8 +745,9 @@ export class MCPServer {
       }
     }
 
-    // Close server connection
-    await this.server.close();
+    if (closeServer) {
+      await this.server.close();
+    }
     this.logger.info('MCP server stopped');
   }
 

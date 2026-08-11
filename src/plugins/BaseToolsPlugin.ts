@@ -1,4 +1,4 @@
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Tool } from '@modelcontextprotocol/server';
 import type { MCPPlugin, MCPServer } from '../server/MCPServer.js';
 
 export interface ToolLike {

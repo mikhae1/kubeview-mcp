@@ -1,4 +1,4 @@
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult } from '@modelcontextprotocol/server';
 
 export function isMcpToolResult(value: unknown): value is CallToolResult {
   if (!value || typeof value !== 'object') return false;

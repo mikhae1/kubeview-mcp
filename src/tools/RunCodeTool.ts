@@ -1,4 +1,4 @@
-import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Tool } from '@modelcontextprotocol/server';
 import { readFileSync } from 'fs';
 import path from 'path';
 import vm from 'node:vm';

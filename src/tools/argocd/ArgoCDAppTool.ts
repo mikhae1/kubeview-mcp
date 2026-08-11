@@ -1,4 +1,4 @@
-import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Tool } from '@modelcontextprotocol/server';
 import * as https from 'https';
 import { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
 import { PodOperations } from '../../kubernetes/resources/PodOperations.js';

@@ -17,4 +17,13 @@ describe('loadTransportConfig', () => {
       } as NodeJS.ProcessEnv),
     ).toThrow('MCP_HTTP_HOST=0.0.0.0 requires explicit MCP_ALLOWED_HOSTS');
   });
+
+  it('uses the stateless 2026 HTTP entry without a session-mode toggle', () => {
+    const config = loadTransportConfig({
+      MCP_TRANSPORT: 'http',
+      MCP_HTTP_STATELESS: 'false',
+    } as NodeJS.ProcessEnv);
+
+    expect(config.http).not.toHaveProperty('stateless');
+  });
 });

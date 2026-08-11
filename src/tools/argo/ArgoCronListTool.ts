@@ -1,4 +1,4 @@
-import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Tool } from '@modelcontextprotocol/server';
 import { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
 import { toMcpToolResult } from '../../utils/McpToolResult.js';
 import {

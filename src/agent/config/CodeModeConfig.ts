@@ -16,7 +16,7 @@ export const CodeModeConfigSchema = z.object({
         name: z.string(),
         command: z.string(),
         args: z.array(z.string()).optional(),
-        env: z.record(z.string()).optional(),
+        env: z.record(z.string(), z.string()).optional(),
         timeoutMs: z.number().optional(),
       }),
     )

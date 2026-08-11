@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import { MCPServer } from '../../src/server/MCPServer';
-import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Tool } from '@modelcontextprotocol/server';
 import { Readable, Writable } from 'stream';
 
 // Mock winston to suppress logging during tests

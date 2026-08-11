@@ -1,6 +1,5 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { ListToolsResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Client, type ListToolsResult, type Tool } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { Logger } from 'winston';
 import { PIITokenizer } from '../security/PIITokenizer.js';
 

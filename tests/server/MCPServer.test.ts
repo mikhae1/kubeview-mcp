@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import { MCPServer, MCPPlugin } from '../../src/server/MCPServer';
-import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Tool } from '@modelcontextprotocol/server';
 
 // Mock winston to avoid file system operations in tests
 jest.mock('winston', () => {
@@ -28,7 +28,7 @@ jest.mock('winston', () => {
 });
 
 // Mock the MCP SDK
-jest.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
+jest.mock('@modelcontextprotocol/server', () => ({
   Server: jest.fn().mockImplementation(() => ({
     setRequestHandler: jest.fn(),
     connect: jest.fn(),
@@ -36,7 +36,7 @@ jest.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
   })),
 }));
 
-jest.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({
+jest.mock('@modelcontextprotocol/server/stdio', () => ({
   StdioServerTransport: jest.fn(),
 }));
 

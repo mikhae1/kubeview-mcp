@@ -1,39 +1,51 @@
-import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import { createMcpHandler, type McpHttpHandler } from '@modelcontextprotocol/server';
+import { toNodeHandler, type NodeMcpRequestHandler } from '@modelcontextprotocol/node';
 import type { MCPServer } from './MCPServer.js';
 import type { StreamableHttpConfig } from './TransportConfig.js';
-
-class RequestBodyParseError extends Error {
-  constructor(message = 'Parse error: Invalid JSON') {
-    super(message);
-    this.name = 'RequestBodyParseError';
-  }
-}
 
 interface RuntimeDependencies {
   createAppServer: () => Promise<MCPServer>;
   createHttpServer?: (handler: (req: IncomingMessage, res: ServerResponse) => void) => HttpServer;
 }
 
-interface SessionEntry {
-  appServer: MCPServer;
-  transport: StreamableHTTPServerTransport;
-}
-
 export class StreamableHttpRuntime {
-  private readonly sessions = new Map<string, SessionEntry>();
+  private readonly mcpHandler: McpHttpHandler;
+  private readonly nodeHandler: NodeMcpRequestHandler;
   private httpServer?: HttpServer;
   private isStopping = false;
   private preloadedAppServer?: MCPServer;
+  private runtimeLogger?: ReturnType<MCPServer['getLogger']>;
 
   constructor(
     private readonly config: StreamableHttpConfig,
     private readonly dependencies: RuntimeDependencies,
-  ) {}
+  ) {
+    this.mcpHandler = createMcpHandler(
+      async () => {
+        const appServer = await this.takeAppServer();
+        const sdkServer = appServer.getServer();
+        const previousOnClose = sdkServer.onclose;
+
+        sdkServer.onclose = () => {
+          previousOnClose?.();
+          void appServer.cleanupAfterTransportClose().catch((error) => this.reportError(error));
+        };
+
+        return sdkServer;
+      },
+      {
+        legacy: 'stateless',
+        responseMode: this.config.jsonResponse ? 'json' : 'auto',
+        onerror: (error) => this.reportError(error),
+      },
+    );
+    this.nodeHandler = toNodeHandler(this.mcpHandler, {
+      onerror: (error) => this.reportError(error),
+    });
+  }
 
   async start(): Promise<void> {
     if (this.httpServer) {
@@ -41,6 +53,7 @@ export class StreamableHttpRuntime {
     }
 
     this.preloadedAppServer = await this.dependencies.createAppServer();
+    this.runtimeLogger = this.preloadedAppServer.getLogger();
     this.preloadedAppServer.logStartupBegin();
 
     try {
@@ -69,7 +82,7 @@ export class StreamableHttpRuntime {
       const preloadedAppServer = this.preloadedAppServer;
       this.preloadedAppServer = undefined;
       if (preloadedAppServer) {
-        preloadedAppServer.cleanup?.();
+        preloadedAppServer.cleanup();
         await preloadedAppServer.stop().catch(() => undefined);
       }
       throw error;
@@ -80,11 +93,7 @@ export class StreamableHttpRuntime {
     if (this.isStopping) return;
     this.isStopping = true;
 
-    const closePromises = Array.from(this.sessions.entries()).map(async ([sessionId]) => {
-      await this.closeSession(sessionId);
-    });
-    await Promise.all(closePromises);
-    this.sessions.clear();
+    await this.mcpHandler.close();
 
     const preloadedAppServer = this.preloadedAppServer;
     this.preloadedAppServer = undefined;
@@ -121,7 +130,7 @@ export class StreamableHttpRuntime {
   }
 
   logInfo(message: string): void {
-    this.preloadedAppServer?.getLogger().info(message);
+    this.runtimeLogger?.info(message);
   }
 
   async handleNodeRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -143,127 +152,20 @@ export class StreamableHttpRuntime {
         return;
       }
 
-      const parsedBody = await this.readRequestBody(req);
-
-      if (this.config.stateless) {
-        await this.handleStatelessRequest(req, res, parsedBody);
-        return;
-      }
-
-      await this.handleStatefulRequest(req, res, parsedBody);
+      await this.nodeHandler(req, res);
     } catch (error) {
-      if (error instanceof RequestBodyParseError) {
-        this.writeJsonRpcError(res, 400, -32700, error.message);
-        return;
-      }
-
-      const message = error instanceof Error ? error.message : String(error);
+      this.reportError(error);
       if (!res.headersSent) {
-        this.writeJsonRpcError(res, 500, -32603, message);
+        this.writeJsonRpcError(
+          res,
+          500,
+          -32603,
+          error instanceof Error ? error.message : String(error),
+        );
       } else {
         res.end();
       }
     }
-  }
-
-  private async handleStatelessRequest(
-    req: IncomingMessage,
-    res: ServerResponse,
-    parsedBody: unknown,
-  ): Promise<void> {
-    if (req.method !== 'POST') {
-      this.writeMethodNotAllowed(res, 'POST');
-      return;
-    }
-
-    const appServer = await this.takeAppServer();
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-      enableJsonResponse: this.config.jsonResponse,
-    });
-
-    await appServer.startWithTransport(transport);
-
-    try {
-      await transport.handleRequest(req, res, parsedBody);
-    } finally {
-      await appServer.stop();
-    }
-  }
-
-  private async handleStatefulRequest(
-    req: IncomingMessage,
-    res: ServerResponse,
-    parsedBody: unknown,
-  ): Promise<void> {
-    const sessionId = this.getSessionId(req);
-    if (sessionId) {
-      const session = this.sessions.get(sessionId);
-      if (!session) {
-        this.writeJsonRpcError(res, 404, -32001, `Session not found: ${sessionId}`);
-        return;
-      }
-
-      await session.transport.handleRequest(req, res, parsedBody);
-      return;
-    }
-
-    if (req.method === 'GET') {
-      this.writeMethodNotAllowed(res, 'POST');
-      return;
-    }
-
-    if (req.method !== 'POST') {
-      this.writeJsonRpcError(res, 400, -32000, 'Bad Request: No valid session ID provided');
-      return;
-    }
-
-    if (!isInitializeRequest(parsedBody)) {
-      this.writeJsonRpcError(res, 400, -32000, 'Bad Request: No valid session ID provided');
-      return;
-    }
-
-    const appServer = await this.takeAppServer();
-    let registeredSessionId: string | undefined;
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-      enableJsonResponse: this.config.jsonResponse,
-      onsessioninitialized: (newSessionId) => {
-        registeredSessionId = newSessionId;
-        this.sessions.set(newSessionId, { appServer, transport });
-      },
-      onsessionclosed: async (closedSessionId) => {
-        await this.closeSession(closedSessionId);
-      },
-    });
-
-    transport.onclose = () => {
-      if (registeredSessionId) {
-        void this.closeSession(registeredSessionId);
-      }
-    };
-
-    try {
-      await appServer.startWithTransport(transport);
-      await transport.handleRequest(req, res, parsedBody);
-      if (!registeredSessionId) {
-        await appServer.stop();
-      }
-    } catch (error) {
-      if (registeredSessionId) {
-        this.sessions.delete(registeredSessionId);
-      }
-      await appServer.stop();
-      throw error;
-    }
-  }
-
-  private async closeSession(sessionId: string): Promise<void> {
-    const session = this.sessions.get(sessionId);
-    if (!session) return;
-
-    this.sessions.delete(sessionId);
-    await session.appServer.stop();
   }
 
   private async takeAppServer(): Promise<MCPServer> {
@@ -276,34 +178,9 @@ export class StreamableHttpRuntime {
     return this.dependencies.createAppServer();
   }
 
-  private async readRequestBody(req: IncomingMessage): Promise<unknown> {
-    if (req.method !== 'POST') return undefined;
-
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-
-    if (chunks.length === 0) {
-      return undefined;
-    }
-
-    const body = Buffer.concat(chunks).toString('utf8').trim();
-    if (!body) return undefined;
-
-    try {
-      return JSON.parse(body);
-    } catch {
-      throw new RequestBodyParseError();
-    }
-  }
-
-  private getSessionId(req: IncomingMessage): string | undefined {
-    const rawHeader = req.headers['mcp-session-id'];
-    if (Array.isArray(rawHeader)) {
-      return rawHeader[0];
-    }
-    return rawHeader;
+  private reportError(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.runtimeLogger?.error('Streamable HTTP request failed', { error: message });
   }
 
   private isPathMatch(url: string | undefined): boolean {
@@ -357,13 +234,6 @@ export class StreamableHttpRuntime {
 
     const colonIndex = hostHeader.indexOf(':');
     return colonIndex >= 0 ? hostHeader.slice(0, colonIndex) : hostHeader;
-  }
-
-  private writeMethodNotAllowed(res: ServerResponse, allowed: string): void {
-    res.statusCode = 405;
-    res.setHeader('Allow', allowed);
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.end('Method Not Allowed');
   }
 
   private writePlainResponse(res: ServerResponse, statusCode: number, body: string): void {

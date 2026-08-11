@@ -1,5 +1,5 @@
 import { MCPPlugin, MCPServer } from '../server/MCPServer.js';
-import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Tool } from '@modelcontextprotocol/server';
 
 /**
  * Sample plugin demonstrating how to extend MCP server functionality

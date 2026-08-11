@@ -1,4 +1,4 @@
-import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Tool } from '@modelcontextprotocol/server';
 import { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
 import { HelmReleaseOperations } from '../../kubernetes/resources/HelmReleaseOperations.js';
 import { parseManifestResources } from '../../utils/HelmDataParser.js';

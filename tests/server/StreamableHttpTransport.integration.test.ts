@@ -1,178 +1,146 @@
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { createMcpHandler } from '@modelcontextprotocol/server';
+import { URL } from 'node:url';
 import { MCPServer } from '../../src/server/MCPServer.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 
-describe('Streamable HTTP transport integration', () => {
-  let server: MCPServer | undefined;
+type WebRequest = InstanceType<typeof globalThis.Request>;
 
-  afterEach(async () => {
-    if (server) {
-      await server.stop();
-      server = undefined;
+describe('MCP 2026-07-28 Streamable HTTP integration', () => {
+  it('negotiates the modern era and sends self-describing stateless requests', async () => {
+    const capturedRequests: WebRequest[] = [];
+    let factoryCalls = 0;
+    const handler = createMcpHandler(() => {
+      factoryCalls += 1;
+      return new MCPServer({
+        skipTransportErrorHandling: true,
+        skipGracefulShutdown: true,
+      }).getServer();
+    });
+    const transport = new StreamableHTTPClientTransport(new URL('http://test.local/mcp'), {
+      fetch: async (url, init) => {
+        const request = new globalThis.Request(url, init);
+        capturedRequests.push(request.clone());
+        return handler.fetch(request);
+      },
+    });
+    const client = new Client(
+      { name: 'integration-test', version: '1.0.0' },
+      { versionNegotiation: { mode: { pin: '2026-07-28' } } },
+    );
+
+    try {
+      await client.connect(transport);
+      expect(client.getProtocolEra()).toBe('modern');
+
+      const listResult = await client.listTools(undefined, { cacheMode: 'bypass' });
+      expect(listResult.tools.some((tool) => tool.name === 'plan_step')).toBe(true);
+      expect(listResult.ttlMs).toBe(0);
+      expect(listResult.cacheScope).toBe('private');
+
+      await client.callTool({
+        name: 'plan_step',
+        arguments: {
+          step: 'Validate stateless transport',
+          nextStepNeeded: false,
+          stepNumber: 1,
+          totalSteps: 1,
+        },
+      });
+
+      const toolCallRequest = capturedRequests.find(
+        (request) => request.headers.get('mcp-method') === 'tools/call',
+      );
+      expect(toolCallRequest).toBeDefined();
+      expect(toolCallRequest?.headers.get('mcp-protocol-version')).toBe('2026-07-28');
+      expect(toolCallRequest?.headers.get('mcp-name')).toBe('plan_step');
+      expect(toolCallRequest?.headers.get('mcp-session-id')).toBeNull();
+
+      const body = (await toolCallRequest?.json()) as any;
+      expect(body.params._meta['io.modelcontextprotocol/protocolVersion']).toBe('2026-07-28');
+      expect(body.params._meta['io.modelcontextprotocol/clientInfo']).toEqual({
+        name: 'integration-test',
+        version: '1.0.0',
+      });
+      expect(factoryCalls).toBeGreaterThanOrEqual(3);
+    } finally {
+      await client.close();
+      await handler.close();
     }
   });
 
-  it('supports initialize, tool calls, and session shutdown in stateful mode', async () => {
-    server = new MCPServer({
-      skipTransportErrorHandling: true,
-      skipGracefulShutdown: true,
-    });
-
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: () => 'session-1',
-      enableJsonResponse: true,
-    });
-    await server.startWithTransport(transport);
-
-    const initRequest = {
+  it('rejects a modern request when Mcp-Method does not match the body', async () => {
+    const handler = createMcpHandler(
+      () =>
+        new MCPServer({
+          skipTransportErrorHandling: true,
+          skipGracefulShutdown: true,
+        }).getServer(),
+      { legacy: 'reject' },
+    );
+    const body = {
       jsonrpc: '2.0',
       id: 1,
-      method: 'initialize',
+      method: 'tools/list',
       params: {
-        protocolVersion: '2025-11-25',
-        capabilities: {},
-        clientInfo: { name: 'jest', version: '1.0.0' },
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientInfo': { name: 'integration-test', version: '1.0.0' },
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
       },
     };
 
-    const initResponse = await transport.handleRequest(
-      new globalThis.Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify(initRequest),
-      }),
-      { parsedBody: initRequest },
-    );
+    try {
+      const response = await handler.fetch(
+        new globalThis.Request('http://test.local/mcp', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-protocol-version': '2026-07-28',
+            'mcp-method': 'resources/list',
+          },
+          body: JSON.stringify(body),
+        }),
+      );
 
-    expect(initResponse.status).toBe(200);
-    expect(initResponse.headers.get('mcp-session-id')).toBe('session-1');
-
-    const initializedNotification = {
-      jsonrpc: '2.0',
-      method: 'notifications/initialized',
-    };
-    await transport.handleRequest(
-      new globalThis.Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'mcp-session-id': 'session-1',
-          accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify(initializedNotification),
-      }),
-      { parsedBody: initializedNotification },
-    );
-
-    const planStepRequest = {
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'tools/call',
-      params: {
-        name: 'plan_step',
-        arguments: {
-          step: 'Validate rollout health',
-          nextStepNeeded: true,
-          stepNumber: 1,
-          totalSteps: 2,
-        },
-      },
-    };
-    const planStepResponse = await transport.handleRequest(
-      new globalThis.Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'mcp-session-id': 'session-1',
-          accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify(planStepRequest),
-      }),
-      { parsedBody: planStepRequest },
-    );
-
-    expect(planStepResponse.status).toBe(200);
-    const planStepJson = (await planStepResponse.json()) as any;
-    const planStepPayload = JSON.parse(planStepJson.result.content[0].text);
-    expect(planStepPayload.stepNumber).toBe(1);
-    expect(planStepPayload.totalSteps).toBe(2);
-
-    const missingSessionResponse = await transport.handleRequest(
-      new globalThis.Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify(planStepRequest),
-      }),
-      { parsedBody: planStepRequest },
-    );
-    expect(missingSessionResponse.status).toBe(400);
-
-    const unknownSessionResponse = await transport.handleRequest(
-      new globalThis.Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'mcp-session-id': 'unknown-session',
-          accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify(planStepRequest),
-      }),
-      { parsedBody: planStepRequest },
-    );
-    expect(unknownSessionResponse.status).toBe(404);
-
-    const deleteResponse = await transport.handleRequest(
-      new globalThis.Request('http://localhost/mcp', {
-        method: 'DELETE',
-        headers: {
-          'mcp-session-id': 'session-1',
-          accept: 'application/json, text/event-stream',
-        },
-      }),
-    );
-    expect(deleteResponse.status).toBeLessThan(400);
+      expect(response.status).toBe(400);
+      const payload = (await response.json()) as any;
+      expect(payload.error.code).toBe(-32020);
+    } finally {
+      await handler.close();
+    }
   });
 
-  it('supports stateless single-request tool calls without a session id', async () => {
-    server = new MCPServer({
-      skipTransportErrorHandling: true,
-      skipGracefulShutdown: true,
-    });
-
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-      enableJsonResponse: true,
-    });
-    await server.startWithTransport(transport);
-
-    const listToolsRequest = {
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/list',
-      params: {},
-    };
-    const response = await transport.handleRequest(
-      new globalThis.Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify(listToolsRequest),
-      }),
-      { parsedBody: listToolsRequest },
+  it('keeps a stateless fallback for 2025-era HTTP clients', async () => {
+    const handler = createMcpHandler(
+      () =>
+        new MCPServer({
+          skipTransportErrorHandling: true,
+          skipGracefulShutdown: true,
+        }).getServer(),
+      {},
     );
+    const body = { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} };
 
-    expect(response.status).toBe(200);
-    expect(response.headers.get('mcp-session-id')).toBeNull();
+    try {
+      const response = await handler.fetch(
+        new globalThis.Request('http://test.local/mcp', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify(body),
+        }),
+      );
 
-    const payload = (await response.json()) as any;
-    expect(Array.isArray(payload.result.tools)).toBe(true);
-    expect(payload.result.tools.some((tool: any) => tool.name === 'plan_step')).toBe(true);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('mcp-session-id')).toBeNull();
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      expect(await response.text()).toContain('plan_step');
+    } finally {
+      await handler.close();
+    }
   });
 });
