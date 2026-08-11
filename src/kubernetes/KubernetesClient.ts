@@ -523,70 +523,16 @@ export class KubernetesClient {
       const url = new URL(fullUrl);
 
       // Prepare request options and let kubeconfig inject auth and TLS material
-      const reqOpts: any = {
+      const reqOpts: https.RequestOptions = {
         method: 'GET',
-        headers: { Accept: 'application/json' as const },
-        // Node https options
+        headers: { Accept: 'application/json' },
         hostname: url.hostname,
         port: url.port ? parseInt(url.port, 10) : url.protocol === 'https:' ? 443 : 80,
         path: `${url.pathname}${url.search}`,
-        protocol: url.protocol,
       };
 
-      // Apply kubeconfig auth to headers/TLS if available (supports exec plugins)
-      try {
-        const maybeApply: any = this.kc as any;
-        if (maybeApply && typeof maybeApply.applyToRequest === 'function') {
-          const reqLike: any = { url: fullUrl, headers: { ...(reqOpts.headers || {}) } };
-          maybeApply.applyToRequest(reqLike);
-          // Merge headers set by applyToRequest
-          reqOpts.headers = { ...(reqOpts.headers || {}), ...(reqLike.headers || {}) };
-          // Also copy TLS fields if present
-          if (reqLike.ca) (reqOpts as any).ca = reqLike.ca;
-          if (reqLike.cert) (reqOpts as any).cert = reqLike.cert;
-          if (reqLike.key) (reqOpts as any).key = reqLike.key;
-        }
-      } catch (e) {
-        this.logger?.warn?.(
-          `applyToRequest integration failed for ${fullUrl}: ${e instanceof Error ? e.message : e}`,
-        );
-      }
-
-      // Apply simple auth based on current kubeconfig user (token) and cluster TLS options
-      const user = this.kc.getCurrentUser();
-      if (user && (user as any).token) {
-        reqOpts.headers = reqOpts.headers || {};
-        reqOpts.headers.Authorization = `Bearer ${(user as any).token}`;
-      }
-
-      // Honor skipTlsVerify when using HTTPS and attach CA/cert/key if provided
-      if (url.protocol === 'https:') {
-        const clusterAny: any = this.getCurrentCluster();
-        const skipTls = this.config.skipTlsVerify || clusterAny?.skipTLSVerify;
-        (reqOpts as any).rejectUnauthorized = !skipTls;
-
-        if (clusterAny?.caData) {
-          try {
-            (reqOpts as any).ca = Buffer.from(clusterAny.caData, 'base64');
-          } catch {
-            (reqOpts as any).ca = clusterAny.caData;
-          }
-        }
-        if ((user as any)?.certData) {
-          try {
-            (reqOpts as any).cert = Buffer.from((user as any).certData, 'base64');
-          } catch {
-            (reqOpts as any).cert = (user as any).certData;
-          }
-        }
-        if ((user as any)?.keyData) {
-          try {
-            (reqOpts as any).key = Buffer.from((user as any).keyData, 'base64');
-          } catch {
-            (reqOpts as any).key = (user as any).keyData;
-          }
-        }
-      }
+      // Use client-node auth/TLS/agent plumbing (supports exec plugins such as aws/gcloud).
+      await this.kc.applyToHTTPSOptions(reqOpts as any);
 
       const client = url.protocol === 'https:' ? https : http;
 

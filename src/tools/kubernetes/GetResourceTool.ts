@@ -22,7 +22,17 @@ export class GetResourceTool implements BaseTool {
         resourceType: {
           type: 'string',
           description:
-            'Resource identifier. Examples: pod|pods, service|services, deployment|deployments, configmap|configmaps, secret|secrets, node|nodes, hpa|horizontalpodautoscaler(s), apps/v1/deployments, networking.k8s.io/v1/ingresses, example.com/v1alpha1/widgets, deployments.apps, replicasets.apps/v1. Case-insensitive.',
+            'Resource identifier. Examples: pod|pods, service|services, deployment|deployments, configmap|configmaps, secret|secrets, node|nodes, hpa|horizontalpodautoscaler(s), apps/v1/deployments, networking.k8s.io/v1/ingresses, example.com/v1alpha1/widgets, deployments.apps, replicasets.apps/v1. Case-insensitive. Aliases: kind, resource.',
+        },
+        kind: {
+          type: 'string',
+          description: 'Alias for resourceType (kubectl-style kind, e.g. service, deployment)',
+          optional: true,
+        },
+        resource: {
+          type: 'string',
+          description: 'Alias for resourceType (e.g. service, events)',
+          optional: true,
         },
         name: CommonSchemas.name,
         namespace: {
@@ -71,11 +81,18 @@ export class GetResourceTool implements BaseTool {
         includeDiagnostics = true,
         eventsLimit = 50,
         restartThreshold = 5,
-      } = params || {};
+      } = this.resolveInputParams(params, client);
 
       const nameProvided = typeof name === 'string' && name.length > 0;
 
       if (!nameProvided) {
+        if (resourceType === 'event') {
+          return await this.describeEvents(client, {
+            namespace,
+            includeDiagnostics,
+            eventsLimit,
+          });
+        }
         // No name provided: list resources of the given type (plural or kind)
         return await this.listGenericResource(client, { resourceType, namespace });
       }
@@ -121,6 +138,13 @@ export class GetResourceTool implements BaseTool {
             name,
             namespace,
             includeEvents,
+            includeDiagnostics,
+            eventsLimit,
+          });
+        case 'event':
+          return await this.describeEvents(client, {
+            namespace,
+            name,
             includeDiagnostics,
             eventsLimit,
           });
@@ -171,6 +195,48 @@ export class GetResourceTool implements BaseTool {
   }
 
   // ---------- Helpers ----------
+  private resolveInputParams(params: any, client: KubernetesClient) {
+    const input = params || {};
+    const rawType = input.resourceType ?? input.kind ?? input.resource;
+    const resourceType =
+      typeof rawType === 'string' && rawType.length > 0
+        ? this.canonicalResourceType(rawType)
+        : undefined;
+
+    return {
+      ...input,
+      resourceType,
+      name: input.name,
+      namespace: input.namespace ?? (client?.getCurrentNamespace() || 'default'),
+      skipSanitize: input.skipSanitize,
+      includeEvents: input.includeEvents ?? true,
+      includeDiagnostics: input.includeDiagnostics ?? true,
+      eventsLimit: input.eventsLimit ?? 50,
+      restartThreshold: input.restartThreshold ?? 5,
+    };
+  }
+
+  private canonicalResourceType(input: string): string {
+    const value = input.trim().toLowerCase();
+    const aliases: Record<string, string> = {
+      pods: 'pod',
+      po: 'pod',
+      services: 'service',
+      svc: 'service',
+      deployments: 'deployment',
+      deploy: 'deployment',
+      configmaps: 'configmap',
+      cm: 'configmap',
+      secrets: 'secret',
+      events: 'event',
+      roles: 'role',
+      clusterroles: 'clusterrole',
+      rolebindings: 'rolebinding',
+      clusterrolebindings: 'clusterrolebinding',
+    };
+    return aliases[value] ?? value;
+  }
+
   private parseCpuToCores(cpu?: string): number | undefined {
     if (!cpu) return undefined;
     const s = String(cpu);
@@ -259,6 +325,69 @@ export class GetResourceTool implements BaseTool {
       creationTimestamp: resource?.metadata?.creationTimestamp,
       labels: resource?.metadata?.labels || {},
       annotations: resource?.metadata?.annotations || {},
+    };
+  }
+
+  private async describeEvents(
+    client: KubernetesClient,
+    args: {
+      namespace: string;
+      name?: string;
+      includeDiagnostics: boolean;
+      eventsLimit: number;
+    },
+  ): Promise<any> {
+    const fieldSelectors: string[] = [];
+    if (args.name) {
+      fieldSelectors.push(`involvedObject.name=${args.name}`);
+    }
+
+    const result = await client.core.listNamespacedEvent({
+      namespace: args.namespace,
+      fieldSelector: fieldSelectors.length > 0 ? fieldSelectors.join(',') : undefined,
+      limit: args.eventsLimit,
+    });
+
+    const items = ((result as any).items || [])
+      .sort((a: any, b: any) => {
+        const ta = new Date(a.lastTimestamp || a.firstTimestamp || 0).getTime();
+        const tb = new Date(b.lastTimestamp || b.firstTimestamp || 0).getTime();
+        return tb - ta;
+      })
+      .map((e: any) => ({
+        namespace: e.metadata?.namespace,
+        timestamp: e.lastTimestamp || e.firstTimestamp,
+        type: e.type,
+        reason: e.reason,
+        message: e.message,
+        count: e.count,
+        involvedObject: e.involvedObject,
+        source: { component: e.source?.component, host: e.source?.host },
+      }));
+
+    const findings: Array<{
+      severity: 'info' | 'warning' | 'critical';
+      reason: string;
+      message: string;
+    }> = [];
+
+    if (args.includeDiagnostics) {
+      const warnings = items.filter((e: any) => e.type === 'Warning').slice(0, 5);
+      for (const e of warnings) {
+        findings.push({
+          severity: 'warning',
+          reason: e.reason || 'WarningEvent',
+          message: e.message || 'Warning event',
+        });
+      }
+    }
+
+    return {
+      resourceType: 'event',
+      namespace: args.namespace,
+      total: items.length,
+      items,
+      diagnostics: { health: this.computeHealth(findings), findings },
     };
   }
 

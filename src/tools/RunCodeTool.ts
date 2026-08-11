@@ -346,7 +346,7 @@ return results.sort((a, b) => b.podCount - a.podCount);
 \`\`\`typescript
 // Get deployment status with replica info
 const deploy = await tools.kubernetes.get({
-  kind: 'deployment',
+  resourceType: 'deployment',
   name: 'my-deployment',
   namespace: 'default'
 });
