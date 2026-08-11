@@ -9,12 +9,22 @@ type CommandResult = {
   error?: NodeJS.ErrnoException;
 };
 
-function createMcpPublisherHome(options: { loggedIn?: boolean } = {}): string {
+function createMcpPublisherHome(
+  options: { loggedIn?: boolean; publishResource?: string } = {},
+): string {
   const homeDir = mkdtempSync(join(tmpdir(), 'mcp-publisher-home-'));
   if (options.loggedIn) {
     const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
     const payload = Buffer.from(
-      JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+      JSON.stringify({
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        permissions: [
+          {
+            action: 'publish',
+            resource: options.publishResource || 'io.github.mikhae1/*',
+          },
+        ],
+      }),
     ).toString('base64url');
     const tokenDir = join(homeDir, '.config', 'mcp-publisher');
     mkdirSync(tokenDir, { recursive: true });
@@ -215,5 +225,40 @@ describe('release publish workflow', () => {
     expect(runner.mock.calls.map(([command, args]) => `${command} ${args.join(' ')}`)).toEqual([
       'mcp-publisher publish server.json',
     ]);
+  });
+
+  it('logs out and reauthenticates when the token belongs to the wrong GitHub namespace', () => {
+    const homeDir = createMcpPublisherHome({
+      loggedIn: true,
+      publishResource: 'io.github.mink0/*',
+    });
+    const runner = createRunner((command, args) => {
+      if (command === 'mcp-publisher' && args.join(' ') === '--help') {
+        return { status: 0 };
+      }
+      if (command === 'mcp-publisher' && args.join(' ') === 'logout') {
+        return { status: 0 };
+      }
+      if (command === 'mcp-publisher' && args.join(' ') === 'login github') {
+        return { status: 0 };
+      }
+      if (command === 'mcp-publisher' && args.join(' ') === 'publish server.json') {
+        return { status: 0 };
+      }
+      throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+    });
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    publishMcp({ runner, homeDir });
+
+    expect(runner.mock.calls.map(([command, args]) => `${command} ${args.join(' ')}`)).toEqual([
+      'mcp-publisher --help',
+      'mcp-publisher logout',
+      'mcp-publisher login github',
+      'mcp-publisher publish server.json',
+    ]);
+    expect(logSpy).toHaveBeenCalledWith(
+      'Stored MCP publisher credentials cannot publish io.github.mikhae1/kubeview; logging out before reauthentication',
+    );
   });
 });

@@ -29,6 +29,16 @@ type PackageInfo = {
   version: string;
 };
 
+type McpPublisherPermission = {
+  action?: string;
+  resource?: string;
+};
+
+type McpPublisherClaims = {
+  exp?: number;
+  permissions?: McpPublisherPermission[];
+};
+
 function readPackageInfo(cwd = rootDir): PackageInfo {
   const packageJsonPath = join(cwd, 'package.json');
   const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as PackageInfo;
@@ -202,17 +212,14 @@ function findAvailableMcpPublisher(runner: Runner): McpPublisherInvocation | nul
   return null;
 }
 
-function parseJwtExpiry(token: string): number | null {
+function parseMcpPublisherClaims(token: string): McpPublisherClaims | null {
   const parts = token.split('.');
   if (parts.length !== 3) {
     return null;
   }
 
   try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-      exp?: number;
-    };
-    return typeof payload.exp === 'number' ? payload.exp : null;
+    return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as McpPublisherClaims;
   } catch {
     return null;
   }
@@ -228,28 +235,70 @@ function readMcpPublisherToken(homeDir = homedir()): string | null {
   }
 }
 
-export function isMcpPublisherLoggedIn(homeDir = homedir()): boolean {
+function permissionMatchesServer(permission: McpPublisherPermission, serverName: string): boolean {
+  if (permission.action !== 'publish' || !permission.resource) {
+    return false;
+  }
+
+  if (permission.resource.endsWith('*')) {
+    return serverName.startsWith(permission.resource.slice(0, -1));
+  }
+
+  return permission.resource === serverName;
+}
+
+export function isMcpPublisherLoggedIn(homeDir = homedir(), requiredServerName?: string): boolean {
   const token = readMcpPublisherToken(homeDir);
   if (!token) {
     return false;
   }
 
-  const expiry = parseJwtExpiry(token);
-  if (expiry === null) {
+  const claims = parseMcpPublisherClaims(token);
+  if (!claims || typeof claims.exp !== 'number') {
     return false;
   }
 
-  return expiry > Math.floor(Date.now() / 1000) + 60;
+  if (claims.exp <= Math.floor(Date.now() / 1000) + 60) {
+    return false;
+  }
+
+  return requiredServerName
+    ? (claims.permissions || []).some((permission) =>
+        permissionMatchesServer(permission, requiredServerName),
+      )
+    : true;
 }
 
-function ensureMcpLogin(runner: Runner, homeDir?: string): void {
-  if (isMcpPublisherLoggedIn(homeDir)) {
+function readMcpServerName(cwd = rootDir): string {
+  const serverJsonPath = join(cwd, 'server.json');
+  const serverJson = JSON.parse(readFileSync(serverJsonPath, 'utf8')) as { name?: string };
+  if (!serverJson.name) {
+    throw new Error('server.json must contain a name before publishing');
+  }
+  return serverJson.name;
+}
+
+function ensureMcpLogin(runner: Runner, serverName: string, homeDir?: string): void {
+  const hasValidToken = isMcpPublisherLoggedIn(homeDir);
+  if (hasValidToken && isMcpPublisherLoggedIn(homeDir, serverName)) {
     return;
   }
 
   const invocation = findAvailableMcpPublisher(runner);
   if (!invocation) {
     return;
+  }
+
+  if (hasValidToken) {
+    console.log(
+      `Stored MCP publisher credentials cannot publish ${serverName}; logging out before reauthentication`,
+    );
+    const [logoutCommand, logoutArgs] = buildMcpPublisherArgs(invocation, ['logout']);
+    assertSuccess(
+      logoutCommand,
+      logoutArgs,
+      runCommand(runner, logoutCommand, logoutArgs, { quiet: true }),
+    );
   }
 
   const [command, args] = buildMcpPublisherArgs(invocation, ['login', 'github']);
@@ -259,8 +308,10 @@ function ensureMcpLogin(runner: Runner, homeDir?: string): void {
 export function publishMcp(
   options: { runner?: Runner; cwd?: string; homeDir?: string } = {},
 ): 'published' | 'skipped' {
-  const runner = options.runner || createRunner({ cwd: options.cwd });
-  ensureMcpLogin(runner, options.homeDir);
+  const cwd = options.cwd || rootDir;
+  const runner = options.runner || createRunner({ cwd });
+  const serverName = readMcpServerName(cwd);
+  ensureMcpLogin(runner, serverName, options.homeDir);
 
   for (const invocation of getMcpPublisherInvocations()) {
     const [command, args] = buildMcpPublisherArgs(invocation, ['publish', 'server.json']);
