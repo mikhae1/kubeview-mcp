@@ -7,24 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [2.0.0] - 2026-08-12
 
-- **Progressive code-mode discovery**: expose only `run_code` and approval-gated `kube_pod_exec` by default, with `tools.list()`, `tools.search()`, `tools.help()`, and `tools.disabled()` inside code mode.
-- **Optional capability detection**: detect Argo and Argo CD from Kubernetes API resources, with per-context caching and `auto | on | off` overrides.
+### Added
+- **Implement approval-gated access for sensitive tools in code mode. Expose `kube_exec` and `kube_port` as top-level tools requiring user approval, while preventing their invocation through `run_code`. Update README and CHANGELOG to reflect these changes. Adjust package dependencies for `isolated-vm` and enhance sandbox runtime behavior. Add tests for sensitive tool approval and ensure proper tool discovery in various modes.**
 
 ### Changed
+- **Refactor README for clarity and conciseness, introducing a new section on tool functionality. Add TypeScript build configuration and a clean script for build hygiene. Implement sensitive tool approval mechanisms with replay protection, enhancing security for `kube_pod_exec`. Update `GetResourceTool` to support aliases and improve validation. Add tests for new features and ensure proper tool discovery and approval flow.**
+- **Update .gitignore to include AGENTS.md, enhance README with new features and capabilities, and adjust Node.js version requirement to >=22.0.0 in package.json and package-lock.json. Implement optional capability detection for Argo and Argo CD tools, and refine tool access policies in code mode. Update CHANGELOG to reflect these changes.**
+- **Refactor KubernetesClient to utilize client-node auth/TLS options, simplifying request handling. Update GetResourceTool to support aliases for resourceType and implement event listing functionality. Add tests for GetResourceTool to verify new features and aliases.**
+- **Update CHANGELOG for MCP 2026-07-28 migration, requiring Node.js 20+. Migrate to split TypeScript SDK v2 packages, removing sessionful HTTP mode. Enhance Streamable HTTP support with modern request handling and stateless protocol features. Update dependencies in package.json and package-lock.json.**
+- **Enhance MCP publisher functionality by adding permission checks and server name validation. Update token parsing to handle claims and implement logout on namespace mismatch during publishing. Add tests for reauthentication flow.**
 
-- **MCP 2026-07-28 support**: migrate to the split TypeScript SDK v2 packages and require Node.js 20 or newer.
-- **Stateless protocol core**: serve modern Streamable HTTP requests with `createMcpHandler`, fresh per-request servers, discovery, header validation, and cache hints; retain a stateless fallback for 2025-era HTTP clients.
-- **Modern stdio negotiation**: use `serveStdio` so the default transport can negotiate 2026 or legacy protocol eras.
-- **Standalone sandbox runtime**: pin `isolated-vm` to 6.1.2 and enable it only for the Node.js 24 launcher with `--no-node-snapshot`, retaining the `node:vm` fallback elsewhere.
-- **Slim direct tools mode**: consolidate the public surface into Kubernetes list/get/logs, Helm, guarded pod exec, and optional Argo domain tools.
-
-### Removed
-
-- **Sessionful HTTP mode** and `MCP_HTTP_STATELESS`; HTTP is stateless by design under the 2026 protocol core.
-- **Deprecated meta and discovery tools**: discovery now exists only inside `run_code`.
-- **Obsolete Kubernetes public aliases**: use unified logs and the guarded pod-exec capability.
 
 ## [1.9.5] - 2026-08-05
 
