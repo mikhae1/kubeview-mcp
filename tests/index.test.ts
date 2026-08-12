@@ -129,6 +129,48 @@ describe('Kubernetes MCP Server', () => {
     }
   });
 
+  it('does not expose the consolidated Helm tool when the Helm plugin is disabled', async () => {
+    const previousHelm = process.env.MCP_DISABLE_HELM_PLUGIN;
+    const previousArgo = process.env.MCP_ARGO_TOOLS;
+    const previousArgoCD = process.env.MCP_ARGOCD_TOOLS;
+    process.env.MCP_DISABLE_HELM_PLUGIN = '1';
+    process.env.MCP_ARGO_TOOLS = 'off';
+    process.env.MCP_ARGOCD_TOOLS = 'off';
+    const server = await createServerForMode('tools', {
+      skipTransportErrorHandling: true,
+      skipGracefulShutdown: true,
+    });
+    try {
+      expect(server.getTools().map((tool) => tool.name)).not.toContain('helm');
+    } finally {
+      await server.stop();
+      if (previousHelm === undefined) delete process.env.MCP_DISABLE_HELM_PLUGIN;
+      else process.env.MCP_DISABLE_HELM_PLUGIN = previousHelm;
+      if (previousArgo === undefined) delete process.env.MCP_ARGO_TOOLS;
+      else process.env.MCP_ARGO_TOOLS = previousArgo;
+      if (previousArgoCD === undefined) delete process.env.MCP_ARGOCD_TOOLS;
+      else process.env.MCP_ARGOCD_TOOLS = previousArgoCD;
+    }
+  });
+
+  it('rejects ambiguous pod-exec command inputs before requesting approval', async () => {
+    const server = await createServerForMode('code', {
+      skipTransportErrorHandling: true,
+      skipGracefulShutdown: true,
+    });
+    try {
+      await expect(
+        server.executeTool('kube_pod_exec', {
+          podName: 'api-0',
+          command: 'echo harmless',
+          argv: '/bin/rm -f /tmp/data',
+        }),
+      ).rejects.toThrow('Invalid arguments');
+    } finally {
+      await server.stop();
+    }
+  });
+
   it('makes port-forward discoverable only inside run_code after explicit opt-in', async () => {
     const previous = process.env.MCP_CODE_MODE_DISABLED_TOOLS;
     process.env.MCP_CODE_MODE_DISABLED_TOOLS = '';

@@ -36,6 +36,9 @@ describe('MCP 2026-07-28 SDK compatibility', () => {
       '@modelcontextprotocol/server': '^2.0.0',
     };
 
+    expect(packageLock.version).toBe(packageJson.version);
+    expect(packageLock.packages[''].version).toBe(packageJson.version);
+
     for (const [name, version] of Object.entries(expected)) {
       expect(packageJson.dependencies[name]).toBe(version);
       expect(packageLock.packages[''].dependencies[name]).toBe(version);

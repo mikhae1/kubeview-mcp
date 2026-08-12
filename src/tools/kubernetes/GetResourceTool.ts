@@ -66,7 +66,7 @@ export class GetResourceTool implements BaseTool {
           optional: true,
         },
       },
-      required: ['resourceType'],
+      anyOf: [{ required: ['resourceType'] }, { required: ['kind'] }, { required: ['resource'] }],
     },
   };
 

@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, open, readFile, readdir, stat, unlink } from 'node:fs/promises';
+import path from 'node:path';
 import {
   acceptedContent,
   createRequestStateCodec,
@@ -20,16 +22,129 @@ interface ApprovalState {
   kind: 'code-mode-sensitive-tool-approval';
   toolName: GuardedToolName;
   argumentsHash: string;
+  nonce: string;
+  expiresAt: number;
 }
+
+interface ApprovalReplayStore {
+  claim(nonce: string, expiresAt: number): Promise<boolean>;
+}
+
+const APPROVAL_TTL_SECONDS = 600;
 
 const approvalResponseSchema = z.object({
   approved: z.boolean(),
 });
 
-const defaultApprovalStateCodec = createRequestStateCodec<ApprovalState>({
-  key: randomBytes(32),
-  ttlSeconds: 600,
-});
+function approvalContextBinding(context: ServerContext): string {
+  const method = context.mcpReq?.method || 'tools/call';
+  const auth = context.http?.authInfo;
+  if (auth) {
+    const tokenHash = createHash('sha256').update(auth.token).digest('hex');
+    return `${method}\0auth:${auth.clientId}:${tokenHash}`;
+  }
+
+  const clientInfo = (context.mcpReq?.envelope as any)?.['io.modelcontextprotocol/clientInfo'];
+  if (clientInfo?.name) {
+    return `${method}\0client:${clientInfo.name}:${clientInfo.version ?? ''}`;
+  }
+
+  return `${method}\0session:${context.sessionId ?? 'local'}`;
+}
+
+function createDefaultApprovalStateCodec(): RequestStateCodec<ApprovalState> {
+  const configuredSecret = process.env.MCP_APPROVAL_STATE_SECRET;
+  return createRequestStateCodec<ApprovalState>({
+    key: configuredSecret || randomBytes(32),
+    ttlSeconds: APPROVAL_TTL_SECONDS,
+    bind: approvalContextBinding,
+  });
+}
+
+class MemoryApprovalReplayStore implements ApprovalReplayStore {
+  private readonly claimed = new Map<string, number>();
+
+  async claim(nonce: string, expiresAt: number): Promise<boolean> {
+    const now = Date.now();
+    for (const [key, expiry] of this.claimed) {
+      if (expiry <= now) this.claimed.delete(key);
+    }
+    if (this.claimed.has(nonce)) return false;
+    this.claimed.set(nonce, expiresAt);
+    return true;
+  }
+}
+
+class FileApprovalReplayStore implements ApprovalReplayStore {
+  constructor(private readonly directory: string) {}
+
+  async claim(nonce: string, expiresAt: number): Promise<boolean> {
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    await this.cleanupExpired();
+    const markerPath = path.join(this.directory, `${nonce}.used`);
+    try {
+      const handle = await open(markerPath, 'wx', 0o600);
+      try {
+        await handle.writeFile(String(expiresAt));
+      } finally {
+        await handle.close();
+      }
+      return true;
+    } catch (error: any) {
+      if (error?.code === 'EEXIST') return false;
+      throw error;
+    }
+  }
+
+  private async cleanupExpired(): Promise<void> {
+    const now = Date.now();
+    let entries: string[];
+    try {
+      entries = await readdir(this.directory);
+    } catch {
+      return;
+    }
+    await Promise.all(
+      entries
+        .filter((entry) => entry.endsWith('.used'))
+        .map(async (entry) => {
+          const markerPath = path.join(this.directory, entry);
+          try {
+            const content = (await readFile(markerPath, 'utf8')).trim();
+            const expiry = content ? Number(content) : Number.NaN;
+            const marker = await stat(markerPath);
+            if ((Number.isFinite(expiry) && expiry <= now) || marker.mtimeMs < now - 86_400_000) {
+              await unlink(markerPath);
+            }
+          } catch {
+            // Another replica may have removed the marker concurrently.
+          }
+        }),
+    );
+  }
+}
+
+function createDefaultReplayStore(): ApprovalReplayStore {
+  const directory = process.env.MCP_APPROVAL_REPLAY_DIR?.trim();
+  return directory ? new FileApprovalReplayStore(directory) : new MemoryApprovalReplayStore();
+}
+
+export function assertSensitiveApprovalDeploymentConfig(
+  transport: 'stdio' | 'http',
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  if (transport !== 'http') return;
+  const secret = env.MCP_APPROVAL_STATE_SECRET;
+  if (!secret || Buffer.byteLength(secret, 'utf8') < 32) {
+    throw new Error('HTTP mode requires MCP_APPROVAL_STATE_SECRET with at least 32 bytes');
+  }
+  const replayDir = env.MCP_APPROVAL_REPLAY_DIR?.trim();
+  if (!replayDir || !path.isAbsolute(replayDir)) {
+    throw new Error(
+      'HTTP mode requires MCP_APPROVAL_REPLAY_DIR as an absolute path on storage shared by every replica',
+    );
+  }
+}
 
 export function isGuardedToolName(toolName: string): toolName is GuardedToolName {
   return (GUARDED_TOOL_NAMES as readonly string[]).includes(normalizeQualifiedToolName(toolName));
@@ -60,7 +175,8 @@ export function withSensitiveToolAnnotations(tool: Tool): Tool {
 
 export class SensitiveToolApprovalGuard {
   constructor(
-    private readonly stateCodec: RequestStateCodec<ApprovalState> = defaultApprovalStateCodec,
+    private readonly stateCodec: RequestStateCodec<ApprovalState> = createDefaultApprovalStateCodec(),
+    private readonly replayStore: ApprovalReplayStore = createDefaultReplayStore(),
   ) {}
 
   public get requestStateVerifier() {
@@ -89,11 +205,14 @@ export class SensitiveToolApprovalGuard {
     const state = context.mcpReq.requestState<ApprovalState>();
 
     if (state === undefined) {
+      const expiresAt = Date.now() + APPROVAL_TTL_SECONDS * 1000;
       const requestState = await this.stateCodec.mint(
         {
           kind: 'code-mode-sensitive-tool-approval',
           toolName: normalizedToolName,
           argumentsHash,
+          nonce: randomBytes(16).toString('hex'),
+          expiresAt,
         },
         context,
       );
@@ -114,6 +233,10 @@ export class SensitiveToolApprovalGuard {
         normalizedToolName,
         'Approval state does not match the requested tool and arguments.',
       );
+    }
+
+    if (!(await this.replayStore.claim(state.nonce, state.expiresAt))) {
+      return this.denied(normalizedToolName, 'Approval state has already been used.');
     }
 
     const response = acceptedContent(
@@ -158,7 +281,11 @@ function isMatchingApprovalState(
     typeof state === 'object' &&
     state.kind === 'code-mode-sensitive-tool-approval' &&
     state.toolName === toolName &&
-    state.argumentsHash === argumentsHash
+    state.argumentsHash === argumentsHash &&
+    typeof state.nonce === 'string' &&
+    /^[a-f0-9]{32}$/.test(state.nonce) &&
+    typeof state.expiresAt === 'number' &&
+    state.expiresAt >= Date.now()
   );
 }
 
@@ -192,7 +319,7 @@ function buildApprovalMessage(toolName: GuardedToolName, params: unknown): strin
       `Pod: ${display(input.podName, '(missing)')}`,
       `Container: ${display(input.container, 'first container')}`,
       `Command: ${displayExecCommand(input)}`,
-      `Shell: ${display(input.shell, '/bin/sh')}`,
+      `Stdin: ${typeof input.stdin === 'string' ? JSON.stringify(input.stdin) : '(none)'}`,
       `Timeout: ${display(input.timeoutSeconds, 60)} seconds`,
       'This command can modify container files or processes and may access workload credentials or networks.',
     ].join('\n');
@@ -202,9 +329,15 @@ function buildApprovalMessage(toolName: GuardedToolName, params: unknown): strin
 }
 
 function displayExecCommand(input: Record<string, unknown>): string {
-  if (Array.isArray(input.args)) return JSON.stringify(input.args);
-  if (typeof input.command === 'string') return input.command;
-  if (typeof input.argv === 'string') return input.argv;
+  if (Array.isArray(input.args) && input.args.length > 0) {
+    return `direct argv ${JSON.stringify(input.args)}`;
+  }
+  if (typeof input.argv === 'string' && input.argv.trim()) {
+    return `direct argv ${JSON.stringify(input.argv.trim().split(/\s+/))}`;
+  }
+  if (typeof input.command === 'string' && input.command) {
+    return `shell ${display(input.shell, '/bin/sh')} -c ${JSON.stringify(input.command)}`;
+  }
   return '(missing)';
 }
 

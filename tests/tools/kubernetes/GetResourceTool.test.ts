@@ -1,5 +1,6 @@
 import { GetResourceTool } from '../../../src/tools/kubernetes/GetResourceTool.js';
 import { KubernetesClient } from '../../../src/kubernetes/KubernetesClient.js';
+import { MCPServer } from '../../../src/server/MCPServer.js';
 
 const getServiceMock = jest.fn();
 const getFormattedMock = jest.fn();
@@ -50,6 +51,21 @@ describe('GetResourceTool', () => {
 
     expect(getServiceMock).toHaveBeenCalledWith('hit-web-chart', { namespace: 'ci1' });
     expect(result.metadata.name).toBe('hit-web-chart');
+  });
+
+  it('accepts aliases through the MCP JSON Schema validation boundary', async () => {
+    const server = new MCPServer({ skipGracefulShutdown: true });
+    server.registerTool(tool.tool, async (params) => params);
+    try {
+      await expect(
+        server.executeTool('kube_get', { kind: 'service', name: 'hit-web-chart' }),
+      ).resolves.toMatchObject({ kind: 'service' });
+      await expect(
+        server.executeTool('kube_get', { resource: 'events', namespace: 'ci1' }),
+      ).resolves.toMatchObject({ resource: 'events' });
+    } finally {
+      await server.stop();
+    }
   });
 
   it('accepts resource as an alias for resourceType', async () => {

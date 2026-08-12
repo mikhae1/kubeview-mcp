@@ -17,6 +17,7 @@ import { RunCodeTool } from './tools/RunCodeTool.js';
 import { loadCodeModeConfig } from './utils/CodeModeConfig.js';
 import { VERSION } from './version.js';
 import {
+  assertSensitiveApprovalDeploymentConfig,
   isGuardedToolName,
   normalizeQualifiedToolName,
   sensitiveToolApprovalGuard,
@@ -163,10 +164,15 @@ async function configureToolsModeServer(server: MCPServer): Promise<void> {
   registerReadTool('kube_get', 'Get Kubernetes Resource');
   registerReadTool('kube_logs', 'Read Kubernetes Pod Logs');
 
-  const helm = createHelmTool();
-  server.registerTool(helm, (params) =>
-    executeDomainTool(internalServer, [...directDomainOperations.helm], params),
+  const helmOperations = directDomainOperations.helm.filter((operation) =>
+    internalServer.getTools().some((tool) => tool.name === operation.internalName),
   );
+  if (helmOperations.length > 0) {
+    const helm = createHelmTool();
+    server.registerTool(helm, (params) =>
+      executeDomainTool(internalServer, [...helmOperations], params),
+    );
+  }
 
   const execTool = internalServer
     .getTools()
@@ -244,6 +250,7 @@ export async function main(): Promise<void> {
   try {
     const mode = getMCPMode();
     const transportConfig = loadTransportConfig();
+    assertSensitiveApprovalDeploymentConfig(transportConfig.transport);
 
     if (transportConfig.transport === 'http') {
       const runtime = new StreamableHttpRuntime(transportConfig.http, {

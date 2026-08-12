@@ -33,6 +33,7 @@ export class ExecTool implements BaseTool {
         },
         command: {
           type: 'string',
+          minLength: 1,
           description:
             'Shell command to run. Defaults to trying /bin/bash first, then /bin/sh, then other common shells. Provide this OR args[].',
           optional: true,
@@ -42,10 +43,12 @@ export class ExecTool implements BaseTool {
           description:
             'Exact argv to execute without a shell, e.g., ["/bin/ls","-la"]. Provide this OR command.',
           items: { type: 'string' },
+          minItems: 1,
           optional: true,
         },
         argv: {
           type: 'string',
+          minLength: 1,
           description:
             'Whitespace-separated argv to execute without a shell (e.g., "/usr/bin/env printenv"). Convenience for CLI; prefer args[] when possible.',
           optional: true,
@@ -72,6 +75,20 @@ export class ExecTool implements BaseTool {
         },
       },
       required: ['podName'],
+      oneOf: [
+        {
+          required: ['args'],
+          not: { anyOf: [{ required: ['argv'] }, { required: ['command'] }] },
+        },
+        {
+          required: ['argv'],
+          not: { anyOf: [{ required: ['args'] }, { required: ['command'] }] },
+        },
+        {
+          required: ['command'],
+          not: { anyOf: [{ required: ['args'] }, { required: ['argv'] }] },
+        },
+      ],
       additionalProperties: false,
     },
     outputSchema: {
@@ -114,8 +131,15 @@ export class ExecTool implements BaseTool {
     const commandText: string | undefined =
       typeof params.command === 'string' ? params.command : undefined;
 
-    if ((!args || args.length === 0) && !argvString && !commandText) {
-      throw new Error('Provide args[] (preferred), argv (string), or command (shell)');
+    const executionInputs = [
+      args && args.length > 0,
+      Boolean(argvString),
+      Boolean(commandText),
+    ].filter(Boolean).length;
+    if (executionInputs !== 1) {
+      throw new Error(
+        'Provide exactly one of args[] (preferred), argv (string), or command (shell)',
+      );
     }
     // Ensure container is resolved (default to the first container in the pod if not provided)
     if (!container) {

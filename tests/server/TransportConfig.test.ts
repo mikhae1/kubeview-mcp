@@ -1,4 +1,5 @@
 import { loadTransportConfig } from '../../src/server/TransportConfig.js';
+import { assertSensitiveApprovalDeploymentConfig } from '../../src/security/SensitiveToolApproval.js';
 
 describe('loadTransportConfig', () => {
   it('does not enforce HTTP host validation when transport remains stdio', () => {
@@ -25,5 +26,24 @@ describe('loadTransportConfig', () => {
     } as NodeJS.ProcessEnv);
 
     expect(config.http).not.toHaveProperty('stateless');
+  });
+
+  it('requires shared signing and replay configuration for HTTP approvals', () => {
+    expect(() => assertSensitiveApprovalDeploymentConfig('stdio', {})).not.toThrow();
+    expect(() => assertSensitiveApprovalDeploymentConfig('http', {})).toThrow(
+      'MCP_APPROVAL_STATE_SECRET',
+    );
+    expect(() =>
+      assertSensitiveApprovalDeploymentConfig('http', {
+        MCP_APPROVAL_STATE_SECRET: 'shared-approval-secret-at-least-32-bytes',
+        MCP_APPROVAL_REPLAY_DIR: 'relative/path',
+      }),
+    ).toThrow('MCP_APPROVAL_REPLAY_DIR');
+    expect(() =>
+      assertSensitiveApprovalDeploymentConfig('http', {
+        MCP_APPROVAL_STATE_SECRET: 'shared-approval-secret-at-least-32-bytes',
+        MCP_APPROVAL_REPLAY_DIR: '/shared/kubeview/approvals',
+      }),
+    ).not.toThrow();
   });
 });
