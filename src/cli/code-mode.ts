@@ -9,7 +9,7 @@ import {
   toBridgeConfig,
   type CodeModeConfig,
 } from '../agent/config/CodeModeConfig.js';
-import { SENSITIVE_CODE_MODE_TOOL_NAMES } from '../security/SensitiveToolApproval.js';
+import { PERMANENT_CODE_MODE_DENIALS, normalizeToolName } from '../utils/ToolPolicy.js';
 
 interface CliOptions {
   code?: string;
@@ -68,11 +68,12 @@ Examples:
 
 Available namespaces in sandbox:
   tools.kubernetes.*, tools.helm.*, tools.argo.*, tools.argocd.*, tools.other.*
-  tools.list(), tools.search(), tools.help(), tools.call(), tools.servers()
+  tools.list(), tools.search(), tools.help(), tools.call(), tools.servers(), tools.disabled()
   fs.readFile(), fs.writeFile(), fs.listDir(), fs.exists()
 
 Security:
-  kube_exec and kube_port are unavailable because standalone code mode has no trusted MCP approval UI.
+  kube_pod_exec is always unavailable. Configure kube_port_forward with disabledTools or
+  MCP_CODE_MODE_DISABLED_TOOLS; standalone mode has no trusted pod-exec approval UI.
 `);
 }
 
@@ -115,6 +116,7 @@ async function main(): Promise<void> {
   );
 
   const config = await loadConfig(configPath, logger);
+  const disabledTools = resolveDisabledTools(config.disabledTools);
   const workspaceDir = path.resolve(config.workspaceDir);
 
   await ensureWorkspaceStructure(workspaceDir, logger);
@@ -123,7 +125,7 @@ async function main(): Promise<void> {
   const bridge = new MCPBridge(toBridgeConfig(config), {
     enablePII: config.enablePII,
     logger,
-    deniedTools: SENSITIVE_CODE_MODE_TOOL_NAMES,
+    deniedTools: [...PERMANENT_CODE_MODE_DENIALS, ...disabledTools],
   });
   await bridge.initialize();
 
@@ -195,6 +197,7 @@ async function loadConfig(configPath: string, logger: winston.Logger): Promise<C
     return {
       workspaceDir: './workspace',
       enablePII: false,
+      disabledTools: ['kube_port_forward'],
       sandbox: {
         memoryLimitMb: 256,
         timeoutMs: 30000,
@@ -211,6 +214,22 @@ async function loadConfig(configPath: string, logger: winston.Logger): Promise<C
   }
   const content = await fs.readFile(configPath, 'utf-8');
   return parseCodeModeConfig(JSON.parse(content));
+}
+
+function resolveDisabledTools(jsonValue: string[]): string[] {
+  const envValue = process.env.MCP_CODE_MODE_DISABLED_TOOLS;
+  const selected =
+    envValue === undefined
+      ? jsonValue
+      : envValue
+          .split(',')
+          .map((value) => value.trim())
+          .filter(Boolean);
+  const normalized = [...new Set(selected.map(normalizeToolName))];
+  if (normalized.includes('kube_pod_exec')) {
+    throw new Error('kube_pod_exec is permanently guarded and cannot be configured');
+  }
+  return normalized;
 }
 
 async function ensureWorkspaceStructure(

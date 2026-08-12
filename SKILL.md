@@ -16,12 +16,12 @@ Reusable investigation playbooks for debugging Kubernetes clusters using KubeVie
 
 ## Tool Quick Reference
 
-- **Cluster & Workloads**: `kube_list`, `kube_get`, `kube_metrics`
-- **Logs**: `kube_logs` (single pod), `kube_log` (multi-pod with filters + events)
-- **Network**: `kube_net`, `kube_exec`, `kube_port`
-- **Discovery**: `search_tools` (tools-mode), `run_code` (code-mode)
+- **Default surface**: `run_code`, approval-gated `kube_pod_exec`
+- **Code discovery**: `tools.list()`, `tools.search()`, `tools.help()`, `tools.disabled()`
+- **Kubernetes namespace**: list/get resources, metrics, unified logs, network probes, and configurable port-forward
+- **Direct tools mode**: `kube_list`, `kube_get`, `kube_logs`, `helm`, `kube_pod_exec`, plus detected `argo` and `argocd`
 
-In code-mode, tools become `tools.kubernetes.*` (e.g., `tools.kubernetes.list`).
+In default code mode, capabilities use typed namespaces such as `tools.kubernetes.list` and `tools.helm.get`.
 
 ## Debugging Decision Tree
 
@@ -50,11 +50,13 @@ Issue reported
 **Steps**:
 
 1. **Cluster diagnostics**
+
    ```json
    { "tool": "kube_list", "args": {} }
    ```
 
 2. **Metrics + top consumers**
+
    ```json
    { "tool": "kube_metrics", "args": { "diagnostics": true, "includeSummary": true, "topN": 5 } }
    ```
@@ -76,6 +78,7 @@ Issue reported
 **Steps**:
 
 1. **Describe pod with events**
+
    ```json
    {
      "tool": "kube_get",
@@ -90,6 +93,7 @@ Issue reported
    ```
 
 2. **Check logs (current & previous)**
+
    ```json
    {
      "tool": "kube_logs",
@@ -116,6 +120,7 @@ Issue reported
 **Steps**:
 
 1. **Check deployment status**
+
    ```json
    {
      "tool": "kube_get",
@@ -129,6 +134,7 @@ Issue reported
    ```
 
 2. **Inspect ReplicaSets** (Is new RS failing to create pods?)
+
    ```json
    {
      "tool": "kube_list",
@@ -139,7 +145,7 @@ Issue reported
 3. **Aggregate logs** (Are new pods failing immediately?)
    ```json
    {
-     "tool": "kube_log",
+     "tool": "kube_logs",
      "args": {
        "namespace": "<ns>",
        "ownerKind": "Deployment",
@@ -151,6 +157,7 @@ Issue reported
    ```
 
 **Common issues**:
+
 - New ReplicaSet can't create pods (quota/errors?)
 - Pods running but failing readiness probe
 - Old ReplicaSets not cleaning up (strategy issue)
@@ -166,12 +173,14 @@ Issue reported
 **Steps**:
 
 1. **Verify endpoints exist**
+
    ```json
    {
      "tool": "kube_get",
      "args": { "resourceType": "endpoints", "name": "<svc>", "namespace": "<ns>" }
    }
    ```
+
    - Empty? Check Service selector vs Pod labels. Are pods Ready?
 
 2. **Test connectivity from cluster**
@@ -199,16 +208,21 @@ Issue reported
 **Steps**:
 
 1. **List nodes**
+
    ```json
    { "tool": "kube_list", "args": { "resourceType": "node" } }
    ```
 
 2. **Describe specific node**
    ```json
-   { "tool": "kube_get", "args": { "resourceType": "node", "name": "<node>", "includeEvents": true } }
+   {
+     "tool": "kube_get",
+     "args": { "resourceType": "node", "name": "<node>", "includeEvents": true }
+   }
    ```
 
 **Key conditions**:
+
 - **Ready**: Must be `True`
 - **MemoryPressure/DiskPressure/PIDPressure**: If `True`, node is evicting pods
 - **NetworkUnavailable**: CNI plugin failure
@@ -224,6 +238,7 @@ Issue reported
 **Steps**:
 
 1. **Top consumers**
+
    ```json
    { "tool": "kube_metrics", "args": { "topN": 10, "includeSummary": true } }
    ```
@@ -245,28 +260,15 @@ Issue reported
 **Trigger**: "bulk analysis", "find pods without limits", "code mode"
 
 **Example**:
+
 ```typescript
 const pods = await tools.kubernetes.list({ resourceType: 'pod' });
-const noLimits = pods.items.filter(p =>
-  p.spec.containers.some(c => !c.resources?.limits)
-);
-return { count: noLimits.length, names: noLimits.map(p => p.metadata.name) };
+const noLimits = pods.items.filter((p) => p.spec.containers.some((c) => !c.resources?.limits));
+return { count: noLimits.length, names: noLimits.map((p) => p.metadata.name) };
 ```
 
 ---
 
 ## Multi-Step Investigation Hygiene
 
-For complex investigations spanning multiple steps, use `plan_step` to maintain clear progress tracking:
-
-```json
-{
-  "tool": "plan_step",
-  "args": {
-    "step": "Triage cluster health, then drill into failing namespace workloads",
-    "stepNumber": 1,
-    "totalSteps": 4,
-    "nextStepNeeded": true
-  }
-}
-```
+For complex investigations, keep intermediate state in local code variables and return one compact structured result from `run_code`. Use the code-mode prompt and `file:///sys/global.d.ts` resource when detailed schemas are needed.

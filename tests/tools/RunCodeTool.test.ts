@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import path from 'path';
 import os from 'os';
 import { RunCodeTool } from '../../src/tools/RunCodeTool.js';
+import { disabledToolDetails } from '../../src/utils/ToolPolicy.js';
 
 describe('RunCodeTool', () => {
   it('executes code and returns values', async () => {
@@ -31,6 +32,21 @@ describe('RunCodeTool', () => {
     expect(payload.error.message).toContain('test error');
   });
 
+  it('enforces a wall-clock timeout around asynchronous tool calls', async () => {
+    const tool = new RunCodeTool({ memoryLimitMb: 256, timeoutMs: 20 }, '/path/does/not/exist');
+    tool.setToolExecutor(() => new Promise(() => undefined));
+    const response = await tool.execute({ code: `return tools.call('never', {});` });
+    expect((response as any).success).toBe(false);
+    expect((response as any).error.message).toContain('wall-clock timeout');
+  });
+
+  it('bounds captured console output', async () => {
+    const tool = new RunCodeTool(undefined, '/path/does/not/exist');
+    const response = await tool.execute({ code: `console.log('x'.repeat(70000));` });
+    expect((response as any).stdout.length).toBeLessThan(66_000);
+    expect((response as any).stdout).toContain('[output truncated]');
+  });
+
   it('generates tool helpers from manifest', async () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'run-code-tool-'));
     const manifestPath = path.join(tmpDir, 'manifest.json');
@@ -55,8 +71,7 @@ describe('RunCodeTool', () => {
     );
 
     const tool = new RunCodeTool(undefined, manifestPath);
-    // Description highlights returning data with items property
-    expect(tool.tool.description).toContain('pods.items');
+    expect(tool.tool.description).toContain('progressively discovered');
 
     // Check that the helper function exists in generated code
     const response = await tool.execute({ code: 'return typeof tools.other.fooBar;' });
@@ -65,14 +80,14 @@ describe('RunCodeTool', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('includes API reference and tool docs in description', async () => {
+  it('keeps detailed API documentation outside the compact description', async () => {
     const tool = new RunCodeTool(undefined, '/path/does/not/exist');
-    expect(tool.tool.description).toContain('API Reference');
+    expect(tool.tool.description).toContain('file:///sys/global.d.ts');
+    expect(tool.tool.description).not.toContain('API Reference');
   });
 
-  it('includes quick start examples in description', async () => {
+  it('points to progressive discovery in the description', async () => {
     const tool = new RunCodeTool(undefined, '/path/does/not/exist');
-    expect(tool.tool.description).toContain('tools.kubernetes');
     expect(tool.tool.description).toContain('tools.search');
   });
 
@@ -100,21 +115,21 @@ describe('RunCodeTool', () => {
   it('hides and executor-denies approval-gated tools inside run_code', async () => {
     const tool = new RunCodeTool(undefined, '/path/does/not/exist');
     const mockExecutor = jest.fn().mockResolvedValue({ ok: true });
-    tool.setDeniedTools(['kube_exec', 'kube_port']);
+    tool.setDeniedTools(['kube_pod_exec', 'kube_port_forward']);
     tool.setToolExecutor(mockExecutor);
     tool.setTools([
       { name: 'kube_list', inputSchema: { type: 'object' } },
-      { name: 'kube_exec', inputSchema: { type: 'object' } },
-      { name: 'kube_port', inputSchema: { type: 'object' } },
+      { name: 'kube_pod_exec', inputSchema: { type: 'object' } },
+      { name: 'kube_port_forward', inputSchema: { type: 'object' } },
     ]);
 
     const discovery = await tool.execute({
       code: `return {
         listed: tools.list(),
-        execSearch: tools.search('kube_exec'),
-        portHelp: tools.help('kube_port'),
-        execHelper: typeof tools.kubernetes.exec,
-        portHelper: typeof tools.kubernetes.port,
+        execSearch: tools.search('kube_pod_exec'),
+        portHelp: tools.help('kube_port_forward'),
+        execHelper: typeof tools.kubernetes.podExec,
+        portHelper: typeof tools.kubernetes.portForward,
       };`,
     });
     expect((discovery as any).result).toMatchObject({
@@ -123,15 +138,42 @@ describe('RunCodeTool', () => {
       execHelper: 'undefined',
       portHelper: 'undefined',
     });
-    expect(JSON.stringify((discovery as any).result.listed)).not.toContain('kube_exec');
-    expect(JSON.stringify((discovery as any).result.listed)).not.toContain('kube_port');
+    expect(JSON.stringify((discovery as any).result.listed)).not.toContain('kube_pod_exec');
+    expect(JSON.stringify((discovery as any).result.listed)).not.toContain('kube_port_forward');
 
     const bypass = await tool.execute({
-      code: `return tools.call('cluster__kube_exec', { podName: 'api-0', command: 'id' });`,
+      code: `return tools.call('cluster__kube_pod_exec', { podName: 'api-0', command: 'id' });`,
     });
     expect((bypass as any).success).toBe(false);
     expect((bypass as any).error.message).toContain('guarded top-level');
     expect(mockExecutor).not.toHaveBeenCalled();
+  });
+
+  it('reports permanent and configurable denials through tools.disabled()', async () => {
+    const tool = new RunCodeTool(undefined, '/path/does/not/exist');
+    tool.setDisabledToolDetails(disabledToolDetails(['kube_port_forward']));
+    const response = await tool.execute({ code: 'return tools.disabled();' });
+    expect((response as any).result).toEqual([
+      expect.objectContaining({ name: 'kube_pod_exec', configurable: false }),
+      expect.objectContaining({ name: 'kube_port_forward', configurable: true }),
+    ]);
+    expect(tool.generateGlobalDts()).toContain('disabled(): DisabledToolSummary[]');
+  });
+
+  it('allows a configurable capability when it is not denied', async () => {
+    const tool = new RunCodeTool(undefined, '/path/does/not/exist');
+    const executor = jest.fn().mockResolvedValue({ address: '127.0.0.1:9000' });
+    tool.setDeniedTools(['kube_pod_exec']);
+    tool.setToolExecutor(executor);
+    tool.setTools([
+      { name: 'kube_port_forward', inputSchema: { type: 'object' } },
+      { name: 'kube_pod_exec', inputSchema: { type: 'object' } },
+    ]);
+    const response = await tool.execute({
+      code: `return tools.kubernetes.portForward({ remotePort: 80 });`,
+    });
+    expect((response as any).success).toBe(true);
+    expect(executor).toHaveBeenCalledWith('kube_port_forward', { remotePort: 80 });
   });
 
   it('provides tools.search helper for discovery', async () => {

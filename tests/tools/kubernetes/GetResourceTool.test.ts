@@ -53,10 +53,7 @@ describe('GetResourceTool', () => {
   });
 
   it('accepts resource as an alias for resourceType', async () => {
-    await tool.execute(
-      { resource: 'services', name: 'hit-web-chart', namespace: 'ci1' },
-      client,
-    );
+    await tool.execute({ resource: 'services', name: 'hit-web-chart', namespace: 'ci1' }, client);
 
     expect(getServiceMock).toHaveBeenCalledWith('hit-web-chart', { namespace: 'ci1' });
   });

@@ -10,14 +10,15 @@ import {
   type Tool,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { POD_EXEC_TOOL_NAME, normalizeToolName } from '../utils/ToolPolicy.js';
 
-export const SENSITIVE_CODE_MODE_TOOL_NAMES = ['kube_exec', 'kube_port'] as const;
+export const GUARDED_TOOL_NAMES = [POD_EXEC_TOOL_NAME] as const;
 
-type SensitiveCodeModeToolName = (typeof SENSITIVE_CODE_MODE_TOOL_NAMES)[number];
+type GuardedToolName = (typeof GUARDED_TOOL_NAMES)[number];
 
 interface ApprovalState {
   kind: 'code-mode-sensitive-tool-approval';
-  toolName: SensitiveCodeModeToolName;
+  toolName: GuardedToolName;
   argumentsHash: string;
 }
 
@@ -30,22 +31,17 @@ const defaultApprovalStateCodec = createRequestStateCodec<ApprovalState>({
   ttlSeconds: 600,
 });
 
-export function isSensitiveCodeModeToolName(
-  toolName: string,
-): toolName is SensitiveCodeModeToolName {
-  return (SENSITIVE_CODE_MODE_TOOL_NAMES as readonly string[]).includes(
-    normalizeQualifiedToolName(toolName),
-  );
+export function isGuardedToolName(toolName: string): toolName is GuardedToolName {
+  return (GUARDED_TOOL_NAMES as readonly string[]).includes(normalizeQualifiedToolName(toolName));
 }
 
 export function normalizeQualifiedToolName(toolName: string): string {
-  const segments = toolName.split('__');
-  return segments[segments.length - 1] ?? toolName;
+  return normalizeToolName(toolName);
 }
 
 export function withSensitiveToolAnnotations(tool: Tool): Tool {
   const toolName = normalizeQualifiedToolName(tool.name);
-  if (toolName === 'kube_exec') {
+  if (toolName === POD_EXEC_TOOL_NAME) {
     return {
       ...tool,
       annotations: {
@@ -53,20 +49,6 @@ export function withSensitiveToolAnnotations(tool: Tool): Tool {
         title: 'Execute command in pod (approval required)',
         readOnlyHint: false,
         destructiveHint: true,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
-    };
-  }
-
-  if (toolName === 'kube_port') {
-    return {
-      ...tool,
-      annotations: {
-        ...tool.annotations,
-        title: 'Port-forward to workload (approval required)',
-        readOnlyHint: false,
-        destructiveHint: false,
         idempotentHint: false,
         openWorldHint: true,
       },
@@ -92,7 +74,7 @@ export class SensitiveToolApprovalGuard {
     execute: () => Promise<unknown>,
   ): Promise<unknown | InputRequiredResult> {
     const normalizedToolName = normalizeQualifiedToolName(toolName);
-    if (!isSensitiveCodeModeToolName(normalizedToolName)) {
+    if (!isGuardedToolName(normalizedToolName)) {
       throw new Error(`Tool '${toolName}' is not configured for sensitive-tool approval`);
     }
 
@@ -146,7 +128,7 @@ export class SensitiveToolApprovalGuard {
     return execute();
   }
 
-  private denied(toolName: SensitiveCodeModeToolName, reason: string): CallToolResult {
+  private denied(toolName: GuardedToolName, reason: string): CallToolResult {
     return {
       isError: true,
       content: [
@@ -168,7 +150,7 @@ export const sensitiveToolApprovalGuard = new SensitiveToolApprovalGuard();
 
 function isMatchingApprovalState(
   state: ApprovalState,
-  toolName: SensitiveCodeModeToolName,
+  toolName: GuardedToolName,
   argumentsHash: string,
 ): boolean {
   return (
@@ -200,10 +182,10 @@ function sortJsonValue(value: unknown): unknown {
   return value;
 }
 
-function buildApprovalMessage(toolName: SensitiveCodeModeToolName, params: unknown): string {
+function buildApprovalMessage(toolName: GuardedToolName, params: unknown): string {
   const input = params && typeof params === 'object' ? (params as Record<string, unknown>) : {};
 
-  if (toolName === 'kube_exec') {
+  if (toolName === POD_EXEC_TOOL_NAME) {
     return [
       'Approve execution of a command inside a Kubernetes pod?',
       `Namespace: ${display(input.namespace, 'default')}`,
@@ -216,19 +198,7 @@ function buildApprovalMessage(toolName: SensitiveCodeModeToolName, params: unkno
     ].join('\n');
   }
 
-  const target = input.podName
-    ? `pod/${display(input.podName, '(missing)')}`
-    : `service/${display(input.serviceName, '(missing)')}`;
-  return [
-    'Approve creation of a temporary Kubernetes port-forward?',
-    `Namespace: ${display(input.namespace, 'default')}`,
-    `Target: ${target}`,
-    `Remote port: ${display(input.remotePort, '(missing)')}`,
-    `Local bind: ${display(input.address, '127.0.0.1')}:${display(input.localPort, 'ephemeral')}`,
-    `Timeout: ${display(input.timeoutSeconds, 60)} seconds`,
-    `Readiness timeout: ${display(input.readinessTimeoutSeconds, 10)} seconds`,
-    'This opens a local listener that can expose access to a workload service.',
-  ].join('\n');
+  throw new Error(`Unsupported guarded tool: ${toolName}`);
 }
 
 function displayExecCommand(input: Record<string, unknown>): string {

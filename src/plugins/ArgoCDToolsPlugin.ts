@@ -38,6 +38,9 @@ export class ArgoCDToolsPlugin extends BaseToolsPlugin<ArgoCDBaseTool> {
   }
 
   protected isDisabled(): boolean {
+    const mode = process.env.MCP_ARGOCD_TOOLS?.trim().toLowerCase();
+    if (mode === 'on') return false;
+    if (mode === 'off') return true;
     return (
       process.env.MCP_DISABLE_ARGOCD_PLUGIN === 'true' ||
       process.env.MCP_DISABLE_ARGOCD_PLUGIN === '1'
@@ -50,8 +53,10 @@ export class ArgoCDToolsPlugin extends BaseToolsPlugin<ArgoCDBaseTool> {
 
   static async executeCommand(commandName: string, params: Record<string, unknown>): Promise<any> {
     if (
-      process.env.MCP_DISABLE_ARGOCD_PLUGIN === 'true' ||
-      process.env.MCP_DISABLE_ARGOCD_PLUGIN === '1'
+      process.env.MCP_ARGOCD_TOOLS?.trim().toLowerCase() === 'off' ||
+      (process.env.MCP_ARGOCD_TOOLS === undefined &&
+        (process.env.MCP_DISABLE_ARGOCD_PLUGIN === 'true' ||
+          process.env.MCP_DISABLE_ARGOCD_PLUGIN === '1'))
     ) {
       throw new Error('ArgoCD plugin is disabled');
     }

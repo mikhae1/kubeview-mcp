@@ -41,6 +41,11 @@ jest.mock('@modelcontextprotocol/server', () => ({
   })),
   inputRequired: Object.assign(jest.fn(), { elicit: jest.fn() }),
   isInputRequiredResult: jest.fn(() => false),
+  fromJsonSchema: jest.fn(() => ({
+    '~standard': { validate: jest.fn((value) => ({ value })) },
+  })),
+  INVALID_PARAMS: -32602,
+  ProtocolError: class ProtocolError extends Error {},
 }));
 
 jest.mock('@modelcontextprotocol/server/stdio', () => ({
@@ -82,18 +87,8 @@ describe('MCPServer', () => {
   });
 
   describe('built-in tools', () => {
-    it('should execute plan_step and return structured planning progress', async () => {
-      const result = (await server.executeTool('plan_step', {
-        step: 'Inspect failing workload',
-        nextStepNeeded: true,
-        stepNumber: 1,
-        totalSteps: 2,
-      })) as Record<string, unknown>;
-
-      expect(result.stepNumber).toBe(1);
-      expect(result.totalSteps).toBe(2);
-      expect(result.nextStepNeeded).toBe(true);
-      expect(result.stepHistoryLength).toBe(1);
+    it('does not advertise deprecated meta tools', () => {
+      expect(server.getTools()).toEqual([]);
     });
   });
 

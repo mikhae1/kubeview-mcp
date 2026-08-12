@@ -1,7 +1,9 @@
 import {
   Server,
+  fromJsonSchema,
   isInputRequiredResult,
-  type LoggingLevel,
+  INVALID_PARAMS,
+  ProtocolError,
   type Resource,
   type ResourceTemplateType,
   type ServerContext,
@@ -9,91 +11,11 @@ import {
   type Transport,
 } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { LoggingLevelSchema } from '@modelcontextprotocol/core';
 import winston from 'winston';
-import TransportStream from 'winston-transport';
 import { isSensitiveMaskEnabled, maskObjectDeep } from '../utils/SensitiveData.js';
 import { isMcpToolResult } from '../utils/McpToolResult.js';
-import { PlanStepTool } from '../tools/meta/PlanStepTool.js';
 import { StringDecoder } from 'node:string_decoder';
 import { sensitiveToolApprovalGuard } from '../security/SensitiveToolApproval.js';
-
-const LOG_LEVEL_ORDER: LoggingLevel[] = [
-  'debug',
-  'info',
-  'notice',
-  'warning',
-  'error',
-  'critical',
-  'alert',
-  'emergency',
-];
-
-const WINSTON_TO_MCP_LEVEL: Record<string, LoggingLevel> = {
-  error: 'error',
-  warn: 'warning',
-  info: 'info',
-  http: 'notice',
-  verbose: 'notice',
-  debug: 'debug',
-  silly: 'debug',
-};
-
-class MCPLoggingTransport extends TransportStream {
-  constructor(
-    private readonly server: Server,
-    private readonly getClientLevel: () => LoggingLevel | undefined,
-  ) {
-    super({ level: 'silly' });
-  }
-
-  private shouldSend(level: LoggingLevel): boolean {
-    const clientLevel = this.getClientLevel();
-    if (!clientLevel) return false;
-
-    const requestedIdx = LOG_LEVEL_ORDER.indexOf(clientLevel);
-    const currentIdx = LOG_LEVEL_ORDER.indexOf(level);
-    if (requestedIdx === -1 || currentIdx === -1) return false;
-
-    return currentIdx >= requestedIdx;
-  }
-
-  private serialize(info: winston.Logform.TransformableInfo): unknown {
-    const { level: logLevel, message, timestamp, stack, ...meta } = info as any;
-    const cleanMeta = Object.fromEntries(
-      Object.entries(meta).filter(([key]) => typeof key === 'string' && !key.startsWith('Symbol(')),
-    );
-
-    if (Object.keys(cleanMeta).length === 0 && stack) {
-      return stack;
-    }
-
-    if (Object.keys(cleanMeta).length === 0) {
-      return stack || message;
-    }
-
-    return { level: logLevel, message, timestamp, stack, ...cleanMeta };
-  }
-
-  log(info: winston.Logform.TransformableInfo, callback: () => void): void {
-    setTimeout(() => this.emit('logged', info), 0);
-
-    const mappedLevel =
-      WINSTON_TO_MCP_LEVEL[info.level as keyof typeof WINSTON_TO_MCP_LEVEL] ?? 'notice';
-    if (this.shouldSend(mappedLevel)) {
-      // Best-effort: do not throw if transport is not connected yet
-      this.server
-        .sendLoggingMessage({
-          level: mappedLevel,
-          logger: 'kubeview-mcp',
-          data: this.serialize(info),
-        })
-        .catch(() => undefined);
-    }
-
-    callback();
-  }
-}
 
 /**
  * Plugin interface for extending MCP server functionality
@@ -115,6 +37,8 @@ export interface MCPPlugin {
  */
 interface ToolEntry {
   tool: Tool;
+  validator: ReturnType<typeof fromJsonSchema>;
+  outputValidator?: ReturnType<typeof fromJsonSchema>;
   handler: (params: any, context?: ServerContext) => Promise<any>;
 }
 
@@ -136,6 +60,10 @@ interface PromptEntry {
 export interface MCPServerOptions {
   skipTransportErrorHandling?: boolean;
   skipGracefulShutdown?: boolean;
+  toolListCacheHint?: {
+    ttlMs: number;
+    cacheScope: 'public' | 'private';
+  };
 }
 
 export class MCPServer {
@@ -145,13 +73,11 @@ export class MCPServer {
   private logger: winston.Logger;
   private hasLoggedStartupBegin = false;
   private hasLoggedStartupSuccess = false;
-  private clientLoggingLevel?: LoggingLevel;
   private tools: Map<string, ToolEntry> = new Map();
   private resources: Map<string, Resource> = new Map();
   private resourceTemplates: Map<string, ResourceTemplateType> = new Map();
   private plugins: Map<string, MCPPlugin> = new Map();
   private prompts: Map<string, PromptEntry> = new Map();
-  private planStepTool?: PlanStepTool;
   private isShuttingDown = false;
   private stdinChunkBuffer = '';
   private malformedStdinCount = 0;
@@ -180,15 +106,15 @@ export class MCPServer {
           tools: {},
           resources: {},
           prompts: {},
-          logging: {},
+        },
+        cacheHints: {
+          'tools/list': options.toolListCacheHint ?? { ttlMs: 300_000, cacheScope: 'public' },
         },
         requestState: {
           verify: sensitiveToolApprovalGuard.requestStateVerifier,
         },
       },
     );
-
-    this.clientLoggingLevel = this.parseLoggingLevel(process.env.MCP_CLIENT_LOG_LEVEL);
 
     // Initialize Winston logger (stderr only to avoid interfering with MCP stdout)
     this.logger = this.createLogger();
@@ -201,64 +127,7 @@ export class MCPServer {
       this.setupGracefulShutdown();
     }
 
-    const mcpMode = process.env.MCP_MODE?.toLowerCase();
-    if (mcpMode !== 'code') {
-      this.registerBuiltInTools();
-    }
-
     this.logger.info('MCPServer initialized');
-  }
-
-  private registerBuiltInTools(): void {
-    this.planStepTool = new PlanStepTool();
-
-    this.registerTool(this.planStepTool.tool, async (params: unknown) => {
-      return this.planStepTool!.execute(params);
-    });
-
-    const searchTool: Tool = {
-      name: 'search_tools',
-      description: 'Search registered tools by name or description.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          query: {
-            type: 'string',
-            description: 'Search query applied to tool names and descriptions.',
-          },
-          limit: {
-            type: 'integer',
-            description: 'Maximum number of tools to return.',
-            minimum: 1,
-            default: 10,
-          },
-        },
-        required: ['query'],
-      },
-    };
-
-    this.registerTool(searchTool, async (params: { query: string; limit?: number }) => {
-      const query = params.query?.toLowerCase() ?? '';
-      const limit = Math.min(Math.max(params.limit ?? 10, 1), 50);
-      const matches = Array.from(this.tools.values())
-        .map((entry) => entry.tool)
-        .filter((tool) => {
-          const nameMatch = tool.name.toLowerCase().includes(query);
-          const descriptionMatch = (tool.description ?? '').toLowerCase().includes(query);
-          return nameMatch || descriptionMatch;
-        })
-        .slice(0, limit)
-        .map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-        }));
-
-      return {
-        total: matches.length,
-        tools: matches,
-      };
-    });
   }
 
   /**
@@ -362,7 +231,12 @@ export class MCPServer {
                 tools: {},
                 resources: {},
                 prompts: {},
-                logging: {},
+              },
+              cacheHints: {
+                'tools/list': this.options.toolListCacheHint ?? {
+                  ttlMs: 300_000,
+                  cacheScope: 'public',
+                },
               },
               requestState: {
                 verify: sensitiveToolApprovalGuard.requestStateVerifier,
@@ -390,13 +264,6 @@ export class MCPServer {
    * Set up request handlers for MCP protocol
    */
   private setupHandlers(): void {
-    // Allow clients to request server log level for notifications
-    this.server.setRequestHandler('logging/setLevel', async (request) => {
-      this.clientLoggingLevel = request.params.level;
-      this.logger.info(`Client logging level set to ${request.params.level}`);
-      return {};
-    });
-
     // Handle tool listing
     this.server.setRequestHandler('tools/list', async () => {
       // Notify plugins that a new conversation has started. Most MCP clients
@@ -425,7 +292,7 @@ export class MCPServer {
       if (!toolEntry) {
         const error = `Tool not found: ${request.params.name}`;
         this.logger.error(error);
-        throw new Error(error);
+        throw new ProtocolError(INVALID_PARAMS, error);
       }
 
       const argsForLog = isSensitiveMaskEnabled()
@@ -436,26 +303,42 @@ export class MCPServer {
       });
 
       try {
-        const result = await toolEntry.handler(request.params.arguments, context);
+        const validation = await toolEntry.validator['~standard'].validate(
+          request.params.arguments ?? {},
+        );
+        if (!('value' in validation)) {
+          return this.executionErrorResult(
+            `Invalid arguments for '${request.params.name}': ${validation.issues
+              .map((issue) => issue.message)
+              .join('; ')}`,
+          );
+        }
+
+        const result = await toolEntry.handler(validation.value, context);
 
         if (isInputRequiredResult(result)) {
           return result;
         }
-        if (isMcpToolResult(result)) {
-          return result;
-        }
         const outputPayload = isSensitiveMaskEnabled() ? maskObjectDeep(result) : result;
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify(outputPayload, null, 2),
-            },
-          ],
-        };
+        const preserveJsonValue =
+          (context.mcpReq.envelope as any)?.['io.modelcontextprotocol/protocolVersion'] ===
+          '2026-07-28';
+        const callResult = isMcpToolResult(result)
+          ? this.withStructuredContent(result, preserveJsonValue)
+          : {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: JSON.stringify(outputPayload, null, 2),
+                },
+              ],
+              structuredContent: this.asStructuredContent(outputPayload, preserveJsonValue),
+              ...(this.isExecutionErrorPayload(outputPayload) ? { isError: true as const } : {}),
+            };
+        return await this.validateToolOutput(request.params.name, toolEntry, callResult);
       } catch (error) {
         this.logger.error(`Tool execution failed: ${request.params.name}`, error);
-        throw error;
+        return this.executionErrorResult(error instanceof Error ? error.message : String(error));
       }
     });
 
@@ -548,7 +431,15 @@ export class MCPServer {
       this.logger.warn(`Tool already registered: ${tool.name}, overwriting`);
     }
 
-    this.tools.set(tool.name, { tool, handler });
+    const normalizedTool = this.normalizeToolDefinition(tool);
+    this.tools.set(tool.name, {
+      tool: normalizedTool,
+      validator: fromJsonSchema(normalizedTool.inputSchema as any),
+      outputValidator: normalizedTool.outputSchema
+        ? fromJsonSchema(normalizedTool.outputSchema as any)
+        : undefined,
+      handler,
+    });
     this.logger.info(`Registered tool: ${tool.name}`);
   }
 
@@ -567,7 +458,15 @@ export class MCPServer {
     if (!toolEntry) {
       throw new Error(`Tool not found: ${toolName}`);
     }
-    return toolEntry.handler(params);
+    const validation = await toolEntry.validator['~standard'].validate(params ?? {});
+    if (!('value' in validation)) {
+      throw new Error(
+        `Invalid arguments for '${toolName}': ${validation.issues
+          .map((issue) => issue.message)
+          .join('; ')}`,
+      );
+    }
+    return toolEntry.handler(validation.value);
   }
 
   /**
@@ -836,9 +735,7 @@ export class MCPServer {
     this.logger.info('MCP server started successfully');
   }
 
-  /**
-   * Build a stderr-only logger with optional file output and MCP log forwarding.
-   */
+  /** Build a stderr-only logger with optional file output. */
   private createLogger(): winston.Logger {
     // Some environments shim winston; only call errors() when it's actually a function.
     const rawErrors = (winston.format as any).errors;
@@ -903,18 +800,121 @@ export class MCPServer {
       exitOnError: false,
     });
 
-    // Forward logs to the MCP client only when explicitly requested
-    if (typeof (logger as any).add === 'function') {
-      logger.add(new MCPLoggingTransport(this.server, () => this.clientLoggingLevel));
-    }
-
     return logger;
   }
 
-  private parseLoggingLevel(level?: string): LoggingLevel | undefined {
-    if (!level) return undefined;
-    const normalized = level.toLowerCase();
-    const match = LoggingLevelSchema.safeParse(normalized);
-    return match.success ? match.data : undefined;
+  private normalizeToolDefinition(tool: Tool): Tool {
+    const stripOptionalKeyword = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(stripOptionalKeyword);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+          .filter(([key]) => key !== 'optional')
+          .map(([key, child]) => [key, stripOptionalKeyword(child)]),
+      );
+    };
+
+    return {
+      ...tool,
+      title: tool.title ?? tool.name.replaceAll('_', ' '),
+      inputSchema: {
+        ...(stripOptionalKeyword(tool.inputSchema) as Record<string, unknown>),
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+      } as unknown as Tool['inputSchema'],
+      outputSchema: tool.outputSchema
+        ? ({
+            $schema: 'https://json-schema.org/draft/2020-12/schema',
+            ...(stripOptionalKeyword(tool.outputSchema) as Record<string, unknown>),
+          } as Tool['outputSchema'])
+        : undefined,
+      annotations: {
+        title: tool.title ?? tool.name.replaceAll('_', ' '),
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+        ...tool.annotations,
+      },
+    };
+  }
+
+  private asStructuredContent(value: unknown, preserveJsonValue: boolean): any {
+    if (preserveJsonValue) return value === undefined ? null : value;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : { result: value };
+  }
+
+  private withStructuredContent(result: any, preserveJsonValue: boolean): any {
+    if (result.structuredContent !== undefined) {
+      const structuredContent = this.asStructuredContent(
+        result.structuredContent,
+        preserveJsonValue,
+      );
+      return this.withJsonTextFallback(result, structuredContent);
+    }
+    const text = result.content?.find((item: any) => item.type === 'text')?.text;
+    if (typeof text !== 'string') return result;
+    try {
+      const structuredContent = this.asStructuredContent(JSON.parse(text), preserveJsonValue);
+      return this.withJsonTextFallback(result, structuredContent);
+    } catch {
+      const structuredContent = this.asStructuredContent(text, preserveJsonValue);
+      return this.withJsonTextFallback(result, structuredContent);
+    }
+  }
+
+  private withJsonTextFallback(result: any, structuredContent: unknown): any {
+    const fallback = JSON.stringify(structuredContent);
+    const hasFallback = result.content?.some((item: any) => {
+      if (item.type !== 'text' || typeof item.text !== 'string') return false;
+      if (item.text === fallback) return true;
+      try {
+        return JSON.stringify(JSON.parse(item.text)) === fallback;
+      } catch {
+        return false;
+      }
+    });
+    return {
+      ...result,
+      content: hasFallback
+        ? result.content
+        : [...(result.content ?? []), { type: 'text', text: fallback }],
+      structuredContent,
+    };
+  }
+
+  private isExecutionErrorPayload(value: unknown): boolean {
+    return Boolean(
+      value &&
+        typeof value === 'object' &&
+        'isError' in value &&
+        (value as { isError?: unknown }).isError === true,
+    );
+  }
+
+  private async validateToolOutput(toolName: string, entry: ToolEntry, result: any): Promise<any> {
+    if (!entry.outputValidator || result.isError || result.structuredContent === undefined) {
+      return result;
+    }
+    const validation = await entry.outputValidator['~standard'].validate(result.structuredContent);
+    if ('issues' in validation && validation.issues?.length) {
+      return this.executionErrorResult(
+        `Invalid output from '${toolName}': ${validation.issues
+          .map((issue) => issue.message)
+          .join('; ')}`,
+      );
+    }
+    return result;
+  }
+
+  private executionErrorResult(message: string): {
+    isError: true;
+    content: Array<{ type: 'text'; text: string }>;
+    structuredContent: Record<string, unknown>;
+  } {
+    return {
+      isError: true,
+      content: [{ type: 'text', text: JSON.stringify({ error: message }) }],
+      structuredContent: { error: message },
+    };
   }
 }

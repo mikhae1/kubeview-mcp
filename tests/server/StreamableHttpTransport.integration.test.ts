@@ -11,10 +11,51 @@ describe('MCP 2026-07-28 Streamable HTTP integration', () => {
     let factoryCalls = 0;
     const handler = createMcpHandler(() => {
       factoryCalls += 1;
-      return new MCPServer({
+      const server = new MCPServer({
         skipTransportErrorHandling: true,
         skipGracefulShutdown: true,
-      }).getServer();
+        toolListCacheHint: { ttlMs: 300_000, cacheScope: 'public' },
+      });
+      server.registerTool(
+        {
+          name: 'probe',
+          inputSchema: { type: 'object', additionalProperties: false },
+          outputSchema: {
+            type: 'object',
+            properties: { ok: { type: 'boolean' } },
+            required: ['ok'],
+            additionalProperties: false,
+          },
+        },
+        async () => ({ ok: true }),
+      );
+      server.registerTool(
+        {
+          name: 'bad_output',
+          inputSchema: { type: 'object', additionalProperties: false },
+          outputSchema: {
+            type: 'object',
+            properties: { ok: { type: 'boolean' } },
+            required: ['ok'],
+          },
+        },
+        async () => ({ ok: 'not-a-boolean' }),
+      );
+      server.registerTool(
+        { name: 'failing_operation', inputSchema: { type: 'object', additionalProperties: false } },
+        async () => {
+          throw new Error('cluster API unavailable');
+        },
+      );
+      server.registerTool(
+        {
+          name: 'string_output',
+          inputSchema: { type: 'object', additionalProperties: false },
+          outputSchema: { type: 'string' } as any,
+        },
+        async () => 'ready',
+      );
+      return server.getServer();
     });
     const transport = new StreamableHTTPClientTransport(new URL('http://test.local/mcp'), {
       fetch: async (url, init) => {
@@ -31,28 +72,52 @@ describe('MCP 2026-07-28 Streamable HTTP integration', () => {
     try {
       await client.connect(transport);
       expect(client.getProtocolEra()).toBe('modern');
+      expect(client.getServerCapabilities()?.logging).toBeUndefined();
 
       const listResult = await client.listTools(undefined, { cacheMode: 'bypass' });
-      expect(listResult.tools.some((tool) => tool.name === 'plan_step')).toBe(true);
-      expect(listResult.ttlMs).toBe(0);
-      expect(listResult.cacheScope).toBe('private');
+      expect(listResult.tools.map((tool) => tool.name)).toEqual([
+        'probe',
+        'bad_output',
+        'failing_operation',
+        'string_output',
+      ]);
+      expect(listResult.ttlMs).toBe(300_000);
+      expect(listResult.cacheScope).toBe('public');
 
-      await client.callTool({
-        name: 'plan_step',
-        arguments: {
-          step: 'Validate stateless transport',
-          nextStepNeeded: false,
-          stepNumber: 1,
-          totalSteps: 1,
-        },
+      const callResult = await client.callTool({
+        name: 'probe',
+        arguments: {},
       });
+      expect(callResult.structuredContent).toEqual({ ok: true });
+      expect(JSON.parse((callResult.content[0] as any).text)).toEqual({ ok: true });
+
+      const invalid = await client.callTool({ name: 'probe', arguments: { unexpected: true } });
+      expect(invalid.isError).toBe(true);
+      expect(JSON.stringify(invalid.structuredContent)).toContain('Invalid arguments');
+
+      const invalidOutput = await client.callTool({ name: 'bad_output', arguments: {} });
+      expect(invalidOutput.isError).toBe(true);
+      expect(JSON.stringify(invalidOutput.structuredContent)).toContain('Invalid output');
+
+      const executionFailure = await client.callTool({
+        name: 'failing_operation',
+        arguments: {},
+      });
+      expect(executionFailure.isError).toBe(true);
+      expect(JSON.stringify(executionFailure.structuredContent)).toContain(
+        'cluster API unavailable',
+      );
+
+      const stringOutput = await client.callTool({ name: 'string_output', arguments: {} });
+      expect(stringOutput.structuredContent).toBe('ready');
+      expect(stringOutput.content.some((item: any) => item.text === '"ready"')).toBe(true);
 
       const toolCallRequest = capturedRequests.find(
         (request) => request.headers.get('mcp-method') === 'tools/call',
       );
       expect(toolCallRequest).toBeDefined();
       expect(toolCallRequest?.headers.get('mcp-protocol-version')).toBe('2026-07-28');
-      expect(toolCallRequest?.headers.get('mcp-name')).toBe('plan_step');
+      expect(toolCallRequest?.headers.get('mcp-name')).toBe('probe');
       expect(toolCallRequest?.headers.get('mcp-session-id')).toBeNull();
 
       const body = (await toolCallRequest?.json()) as any;
@@ -70,11 +135,14 @@ describe('MCP 2026-07-28 Streamable HTTP integration', () => {
 
   it('rejects a modern request when Mcp-Method does not match the body', async () => {
     const handler = createMcpHandler(
-      () =>
-        new MCPServer({
+      () => {
+        const server = new MCPServer({
           skipTransportErrorHandling: true,
           skipGracefulShutdown: true,
-        }).getServer(),
+        });
+        server.registerTool({ name: 'probe', inputSchema: { type: 'object' } }, async () => ({}));
+        return server.getServer();
+      },
       { legacy: 'reject' },
     );
     const body = {
@@ -113,14 +181,14 @@ describe('MCP 2026-07-28 Streamable HTTP integration', () => {
   });
 
   it('keeps a stateless fallback for 2025-era HTTP clients', async () => {
-    const handler = createMcpHandler(
-      () =>
-        new MCPServer({
-          skipTransportErrorHandling: true,
-          skipGracefulShutdown: true,
-        }).getServer(),
-      {},
-    );
+    const handler = createMcpHandler(() => {
+      const server = new MCPServer({
+        skipTransportErrorHandling: true,
+        skipGracefulShutdown: true,
+      });
+      server.registerTool({ name: 'probe', inputSchema: { type: 'object' } }, async () => ({}));
+      return server.getServer();
+    }, {});
     const body = { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} };
 
     try {
@@ -138,7 +206,7 @@ describe('MCP 2026-07-28 Streamable HTTP integration', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('mcp-session-id')).toBeNull();
       expect(response.headers.get('content-type')).toContain('text/event-stream');
-      expect(await response.text()).toContain('plan_step');
+      expect(await response.text()).toContain('probe');
     } finally {
       await handler.close();
     }

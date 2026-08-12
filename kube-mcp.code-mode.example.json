@@ -1,6 +1,7 @@
 {
   "workspaceDir": "./workspace",
   "enablePII": false,
+  "disabledTools": ["kube_port_forward", "kube_net"],
   "sandbox": {
     "memoryLimitMb": 256,
     "timeoutMs": 30000

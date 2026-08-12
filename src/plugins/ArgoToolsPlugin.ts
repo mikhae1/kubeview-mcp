@@ -44,6 +44,9 @@ export class ArgoToolsPlugin extends BaseToolsPlugin<ArgoBaseTool> {
   }
 
   protected isDisabled(): boolean {
+    const mode = process.env.MCP_ARGO_TOOLS?.trim().toLowerCase();
+    if (mode === 'on') return false;
+    if (mode === 'off') return true;
     return (
       process.env.MCP_DISABLE_ARGO_PLUGIN === 'true' || process.env.MCP_DISABLE_ARGO_PLUGIN === '1'
     );
@@ -89,8 +92,10 @@ export class ArgoToolsPlugin extends BaseToolsPlugin<ArgoBaseTool> {
 
   static async executeCommand(commandName: string, params: Record<string, unknown>): Promise<any> {
     if (
-      process.env.MCP_DISABLE_ARGO_PLUGIN === 'true' ||
-      process.env.MCP_DISABLE_ARGO_PLUGIN === '1'
+      process.env.MCP_ARGO_TOOLS?.trim().toLowerCase() === 'off' ||
+      (process.env.MCP_ARGO_TOOLS === undefined &&
+        (process.env.MCP_DISABLE_ARGO_PLUGIN === 'true' ||
+          process.env.MCP_DISABLE_ARGO_PLUGIN === '1'))
     ) {
       throw new Error('Argo plugin is disabled');
     }

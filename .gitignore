@@ -48,3 +48,5 @@ kube-mcp.code-mode.json
 # Generated version file
 src/version.ts
 .envrc
+
+AGENTS.md

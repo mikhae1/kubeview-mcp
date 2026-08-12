@@ -37,6 +37,7 @@ type ExecResult = {
 export class KubeNetTool implements BaseTool {
   tool: Tool = {
     name: 'kube_net',
+    title: 'Probe Kubernetes Pod Networking',
     description:
       'Network diagnostics from a source pod: DNS resolution, internet egress, and pod/service connectivity checks with robust fallbacks.',
     inputSchema: {
@@ -124,6 +125,13 @@ export class KubeNetTool implements BaseTool {
         },
       },
       required: ['sourcePod'],
+    },
+    annotations: {
+      title: 'Probe Kubernetes Pod Networking',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
     },
   };
 

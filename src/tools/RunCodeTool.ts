@@ -17,6 +17,9 @@ import { getToolNamespace, toCamelCase, formatToolAccessor } from '../utils/tool
 import type { ToolNamespace } from '../utils/toolNamespaces.js';
 import { isMcpToolResult } from '../utils/McpToolResult.js';
 import { normalizeQualifiedToolName } from '../security/SensitiveToolApproval.js';
+import type { DisabledToolInfo } from '../utils/ToolPolicy.js';
+
+const MAX_CAPTURED_OUTPUT_CHARS = 64 * 1024;
 
 const runCodeInputSchema = z.object({
   code: z.string().describe('TypeScript code to execute via the sandboxed runtime'),
@@ -55,6 +58,7 @@ export class RunCodeTool {
   private cachedManifest: ManifestEntry[] | null = null;
   private toolExecutor?: ToolExecutor;
   private readonly deniedToolNames = new Set<string>();
+  private disabledToolInfo: DisabledToolInfo[] = [];
   private readonly descriptionBuilder = new ToolDescriptionBuilder();
   private readonly config: CodeModeConfig['sandbox'];
 
@@ -89,11 +93,18 @@ export class RunCodeTool {
     this.tool.description = this.buildDescription();
   }
 
+  /** Publish the effective policy without exposing denied tools through discovery. */
+  public setDisabledToolDetails(details: DisabledToolInfo[]): void {
+    this.disabledToolInfo = details.map((detail) => ({ ...detail }));
+  }
+
   private createToolDefinition(): Tool {
     return {
       name: 'run_code',
+      title: 'Run Kubernetes Analysis Code',
       description: this.buildDescription(),
       inputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
         type: 'object',
         properties: {
           code: {
@@ -101,8 +112,33 @@ export class RunCodeTool {
             description:
               'TypeScript code to execute via the sandboxed runtime. Top-level await is supported.',
           },
+          input: {
+            type: 'string',
+            description: 'Optional input payload available to the script.',
+          },
         },
         required: ['code'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: {
+          success: { type: 'boolean' },
+          result: {},
+          stdout: { type: 'string' },
+          stderr: { type: 'string' },
+          error: { type: 'object' },
+          isError: { type: 'boolean' },
+        },
+        required: ['success'],
+      },
+      annotations: {
+        title: 'Run Kubernetes Analysis Code',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
       },
     };
   }
@@ -119,6 +155,7 @@ export class RunCodeTool {
     const context = vm.createContext({
       console: this.createConsoleCapture(stdout, stderr),
       tools: this.createToolsNamespace(toolMetadata),
+      input: params.input,
     });
 
     // Wrap code in async IIFE
@@ -140,7 +177,7 @@ ${code}
     try {
       const script = new vm.Script(transpiled, { filename: 'agent-code.js' });
       const evaluation = script.runInContext(context, { timeout: this.config.timeoutMs ?? 30000 });
-      const result = await evaluation;
+      const result = await this.withWallClockTimeout(Promise.resolve(evaluation));
 
       return this.buildResponse({
         success: true,
@@ -229,39 +266,7 @@ ${code}
   }
 
   private buildDescription(): string {
-    return `Execute TypeScript code to debug Kubernetes, Helm, Argo Workflow, and ArgoCD resources.
-Supports top-level await and has access to the global 'tools' object for all MCP operations.
-
-## API Reference
-- **Language**: TypeScript (transpiled to ES2022)
-- **Global Object**: \`tools\` (contains all available MCP tools)
-- **Top-level await**: use \`return\` to return values from your script.
-- **Type Definitions**: Reference \`/sys/global.d.ts\` for full types.
-
-## Key Functions
-
-### Helper Functions
-- **\`tools.list()\`** - Enumerate tools (optionally filtered by server)
-- **\`tools.search(query, limit?)\`** - Search for tools by name or description
-- **\`tools.help(toolName)\`** - Detailed documentation for a specific tool
-
-### Namespaced Functions
-Call tools via namespaces: \`tools.kubernetes.*\`, \`tools.helm.*\`, \`tools.argo.*\`, \`tools.argocd.*\`.
-
-## Example Usage
-
-\`\`\`typescript
-// Search for available tools
-const matches = tools.search('pods');
-
-// Inspect a specific tool
-const docs = tools.help('kubeList');
-
-// Call helper MCP tool functions
-const pods = await tools.kubernetes.list({ namespace: 'default' });
-return pods.items?.filter((pod) => pod.status?.phase === 'Running');
-\`\`\`
-`;
+    return `Execute bounded TypeScript with top-level await against progressively discovered Kubernetes capabilities. Use tools.list(), tools.search(), tools.help(), and typed namespaces; inspect tools.disabled() for policy denials. Return a value from the script. Full documentation and types are available through the code-mode prompt and file:///sys/global.d.ts.`;
   }
 
   /**
@@ -446,6 +451,7 @@ return await tools.helm.get({
       this.invokeTool(qualifiedName, args);
 
     const servers = () => Array.from(new Set(tools.map((t) => t.server)));
+    const disabled = () => this.disabledToolInfo.map((detail) => ({ ...detail }));
 
     return {
       kubernetes: namespaces.kubernetes,
@@ -458,6 +464,7 @@ return await tools.helm.get({
       help,
       call,
       servers,
+      disabled,
     };
   }
 
@@ -477,10 +484,10 @@ return await tools.helm.get({
     const format = (args: unknown[]) =>
       args.map((arg) => this.stringifyConsoleValue(arg)).join(' ');
     return {
-      log: (...args: unknown[]) => stdout.push(format(args)),
-      info: (...args: unknown[]) => stdout.push(format(args)),
-      warn: (...args: unknown[]) => stderr.push(format(args)),
-      error: (...args: unknown[]) => stderr.push(format(args)),
+      log: (...args: unknown[]) => this.pushBounded(stdout, format(args)),
+      info: (...args: unknown[]) => this.pushBounded(stdout, format(args)),
+      warn: (...args: unknown[]) => this.pushBounded(stderr, format(args)),
+      error: (...args: unknown[]) => this.pushBounded(stderr, format(args)),
     };
   }
 
@@ -528,8 +535,8 @@ return await tools.helm.get({
     stderr: string[];
     isError?: boolean;
   }) {
-    const stdoutText = stdout.join('\n').trimEnd();
-    const stderrText = stderr.join('\n').trimEnd();
+    const stdoutText = this.truncateOutput(stdout.join('\n').trimEnd());
+    const stderrText = this.truncateOutput(stderr.join('\n').trimEnd());
 
     const payload: Record<string, unknown> = {
       success,
@@ -558,11 +565,44 @@ return await tools.helm.get({
     return payload;
   }
 
+  private pushBounded(target: string[], value: string): void {
+    if (target.reduce((total, chunk) => total + chunk.length, 0) >= MAX_CAPTURED_OUTPUT_CHARS) {
+      return;
+    }
+    target.push(value);
+  }
+
+  private truncateOutput(value: string): string {
+    if (value.length <= MAX_CAPTURED_OUTPUT_CHARS) return value;
+    return `${value.slice(0, MAX_CAPTURED_OUTPUT_CHARS)}\n[output truncated]`;
+  }
+
+  private async withWallClockTimeout<T>(promise: Promise<T>): Promise<T> {
+    const timeoutMs = this.config.timeoutMs ?? 30_000;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`run_code exceeded the ${timeoutMs}ms wall-clock timeout`)),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private async invokeTool(qualifiedName: string, args: unknown): Promise<any> {
     const toolName = normalizeQualifiedToolName(qualifiedName);
     if (this.deniedToolNames.has(toolName)) {
+      const policy = this.disabledToolInfo.find((detail) => detail.name === toolName);
       throw new Error(
-        `Tool '${toolName}' cannot run inside run_code. Call the guarded top-level '${toolName}' MCP tool so the user can approve it.`,
+        policy?.configurable
+          ? `Tool '${toolName}' is disabled inside run_code by MCP code-mode policy.`
+          : `Tool '${toolName}' cannot run inside run_code. Call the guarded top-level '${toolName}' MCP tool so the user can approve it.`,
       );
     }
     if (!this.toolExecutor) {
@@ -570,6 +610,16 @@ return await tools.helm.get({
     }
     const result = await this.toolExecutor(qualifiedName, args || {});
     if (isMcpToolResult(result)) {
+      if (result.isError) {
+        const message = result.content
+          .filter((block: any) => block?.type === 'text' && typeof block.text === 'string')
+          .map((block: any) => block.text)
+          .join('\n');
+        throw new Error(message || `Tool '${toolName}' failed`);
+      }
+      if (result.structuredContent !== undefined) {
+        return this.unwrapResult(result.structuredContent);
+      }
       const text = result.content
         .filter((b: any) => b && b.type === 'text' && typeof b.text === 'string')
         .map((b: any) => b.text)
@@ -647,6 +697,12 @@ declare global {
     parameters: ToolParameter[];
   }
 
+  interface DisabledToolSummary {
+    name: string;
+    reason: string;
+    configurable: boolean;
+  }
+
   const tools: {
 ${namespaceDefs}
     list(server?: string): ToolSummary[];
@@ -654,7 +710,10 @@ ${namespaceDefs}
     help(toolName: string): ToolHelp | null;
     call<T = unknown>(qualifiedName: string, args?: Record<string, any>): Promise<T>;
     servers(): string[];
+    disabled(): DisabledToolSummary[];
   };
+
+  const input: string | undefined;
 }
 `;
   }
@@ -679,6 +738,18 @@ ${namespaceDefs}
           })),
       },
     ];
+    const effectiveTools = tools.filter(
+      (tool) => !this.deniedToolNames.has(normalizeQualifiedToolName(tool.name)),
+    );
+    const allReadOnly = effectiveTools.every((tool) => tool.annotations?.readOnlyHint !== false);
+    const anyOpenWorld = effectiveTools.some((tool) => tool.annotations?.openWorldHint === true);
+    this.tool.annotations = {
+      title: 'Run Kubernetes Analysis Code',
+      readOnlyHint: allReadOnly,
+      destructiveHint: effectiveTools.some((tool) => tool.annotations?.destructiveHint === true),
+      idempotentHint: allReadOnly,
+      openWorldHint: anyOpenWorld,
+    };
     // Rebuild description now that tools are available
     this.tool.description = this.buildDescription();
   }
@@ -751,6 +822,15 @@ ${namespaceDefs}
     required: boolean;
     description?: string;
   }> {
+    if ((schema as any).type === 'object') {
+      const standard = schema as any;
+      return Object.entries(standard.properties ?? {}).map(([name, property]: [string, any]) => ({
+        name,
+        type: this.jsonSchemaTypeToTs(property),
+        required: standard.required?.includes(name) ?? false,
+        description: property.description,
+      }));
+    }
     if (schema.kind !== 'object') return [];
     const objSchema = schema as NormalizedObjectType;
 

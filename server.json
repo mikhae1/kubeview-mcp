@@ -33,7 +33,28 @@
         },
         {
           "name": "MCP_MODE",
-          "description": "Server mode: 'all' (default), 'code', or 'tools'. Controls which features are enabled.",
+          "description": "Server mode: 'code' (default), compatibility alias 'all', or direct 'tools'.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "MCP_CODE_MODE_DISABLED_TOOLS",
+          "description": "Comma-separated configurable denials inside run_code. Environment overrides JSON; an empty value enables all configurable capabilities.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "MCP_ARGO_TOOLS",
+          "description": "Argo Workflows capability override: auto, on, or off. Auto uses Kubernetes API discovery.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "MCP_ARGOCD_TOOLS",
+          "description": "Argo CD capability override: auto, on, or off. Auto uses Kubernetes API discovery or explicit remote configuration.",
           "format": "string",
           "isRequired": false,
           "isSecret": false
@@ -138,14 +159,14 @@
         },
         {
           "name": "MCP_DISABLE_ARGO_PLUGIN",
-          "description": "Disable Argo Workflows plugin. Set to 'true' or '1' to disable.",
+          "description": "Deprecated alias for MCP_ARGO_TOOLS=off.",
           "format": "string",
           "isRequired": false,
           "isSecret": false
         },
         {
           "name": "MCP_DISABLE_ARGOCD_PLUGIN",
-          "description": "Disable Argo CD plugin. Set to 'true' or '1' to disable.",
+          "description": "Deprecated alias for MCP_ARGOCD_TOOLS=off.",
           "format": "string",
           "isRequired": false,
           "isSecret": false

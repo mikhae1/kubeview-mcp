@@ -227,7 +227,7 @@ describe('MCPServer Integration Tests', () => {
       );
     });
 
-    it('should execute the built-in plan_step tool', async () => {
+    it('should return an unknown-tool error for removed plan_step', async () => {
       await server.start();
 
       const toolCallRequest = {
@@ -253,38 +253,12 @@ describe('MCPServer Integration Tests', () => {
       expect(response).toBeDefined();
 
       const parsedResponse = JSON.parse(response!);
-      expect(parsedResponse.result).toBeDefined();
-      expect(parsedResponse.result.content).toBeDefined();
-
-      const resultData = JSON.parse(parsedResponse.result.content[0].text);
-      expect(resultData.stepNumber).toBe(1);
-      expect(resultData.totalSteps).toBe(2);
-      expect(resultData.nextStepNeeded).toBe(true);
-      expect(resultData.stepHistoryLength).toBe(1);
+      expect(parsedResponse.error).toBeDefined();
+      expect(JSON.stringify(parsedResponse.error)).toContain('Tool not found: plan_step');
     });
 
-    it('should preserve plan_step state across tools/list requests', async () => {
+    it('should omit removed meta tools from tools/list', async () => {
       await server.start();
-
-      mockStdin.push(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: 31,
-          method: 'tools/call',
-          params: {
-            name: 'plan_step',
-            arguments: {
-              step: 'Initial investigation step',
-              nextStepNeeded: true,
-              stepNumber: 1,
-              totalSteps: 2,
-            },
-          },
-        }) + '\n',
-      );
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
       mockStdin.push(
         JSON.stringify({
           jsonrpc: '2.0',
@@ -293,34 +267,11 @@ describe('MCPServer Integration Tests', () => {
           params: {},
         }) + '\n',
       );
-
       await new Promise((resolve) => setTimeout(resolve, 100));
-
-      mockStdin.push(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: 33,
-          method: 'tools/call',
-          params: {
-            name: 'plan_step',
-            arguments: {
-              step: 'Follow-up investigation step',
-              nextStepNeeded: false,
-              stepNumber: 2,
-              totalSteps: 2,
-            },
-          },
-        }) + '\n',
-      );
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      const response = stdoutData.find((data) => data.includes('"id":33'));
+      const response = stdoutData.find((data) => data.includes('"id":32'));
       expect(response).toBeDefined();
-
       const parsedResponse = JSON.parse(response!);
-      const resultData = JSON.parse(parsedResponse.result.content[0].text);
-      expect(resultData.stepHistoryLength).toBe(2);
+      expect(parsedResponse.result.tools).toEqual([]);
     });
 
     it('should handle errors for unknown tools', async () => {

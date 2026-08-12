@@ -16,15 +16,20 @@ function createGuardedHandler(onExecute: jest.Mock) {
     });
     server.registerTool(
       {
-        name: 'kube_exec',
+        name: 'kube_pod_exec',
         description: 'Test guarded exec',
         inputSchema: { type: 'object' },
       },
       (params, context) =>
-        sensitiveToolApprovalGuard.authorizeAndExecute('kube_exec', params, context, async () => {
-          onExecute(params);
-          return { content: [{ type: 'text', text: 'executed' }] };
-        }),
+        sensitiveToolApprovalGuard.authorizeAndExecute(
+          'kube_pod_exec',
+          params,
+          context,
+          async () => {
+            onExecute(params);
+            return { content: [{ type: 'text', text: 'executed' }] };
+          },
+        ),
     );
     return server.getServer();
   });
@@ -39,12 +44,12 @@ function transportFor(handler: ReturnType<typeof createGuardedHandler>) {
 function registerGuardedExec(server: MCPServer, onExecute: jest.Mock) {
   server.registerTool(
     {
-      name: 'kube_exec',
+      name: 'kube_pod_exec',
       description: 'Test guarded exec',
       inputSchema: { type: 'object' },
     },
     (params, context) =>
-      sensitiveToolApprovalGuard.authorizeAndExecute('kube_exec', params, context, async () => {
+      sensitiveToolApprovalGuard.authorizeAndExecute('kube_pod_exec', params, context, async () => {
         onExecute(params);
         return { content: [{ type: 'text', text: 'executed' }] };
       }),
@@ -71,7 +76,7 @@ describe('sensitive tool approval MCP integration', () => {
     try {
       await client.connect(transportFor(handler));
       const result = await client.callTool({
-        name: 'kube_exec',
+        name: 'kube_pod_exec',
         arguments: { namespace: 'ops', podName: 'api-0', args: ['/bin/id'] },
       });
 
@@ -111,7 +116,7 @@ describe('sensitive tool approval MCP integration', () => {
       await client.connect(clientTransport);
       expect(client.getProtocolEra()).toBe('legacy');
       const result = await client.callTool({
-        name: 'kube_exec',
+        name: 'kube_pod_exec',
         arguments: { podName: 'api-0', command: 'id' },
       });
 
@@ -135,7 +140,7 @@ describe('sensitive tool approval MCP integration', () => {
       await client.connect(transportFor(handler));
       await expect(
         client.callTool({
-          name: 'kube_exec',
+          name: 'kube_pod_exec',
           arguments: { podName: 'api-0', command: 'id' },
         }),
       ).rejects.toThrow();

@@ -4,7 +4,7 @@
  * Main entry point for the Model Context Protocol server.
  */
 
-import { Resource } from '@modelcontextprotocol/server';
+import { Resource, type Tool } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { MCPServer } from './server/MCPServer.js';
 import { StreamableHttpRuntime } from './server/StreamableHttpRuntime.js';
@@ -17,75 +17,105 @@ import { RunCodeTool } from './tools/RunCodeTool.js';
 import { loadCodeModeConfig } from './utils/CodeModeConfig.js';
 import { VERSION } from './version.js';
 import {
-  SENSITIVE_CODE_MODE_TOOL_NAMES,
-  isSensitiveCodeModeToolName,
+  isGuardedToolName,
   normalizeQualifiedToolName,
   sensitiveToolApprovalGuard,
   withSensitiveToolAnnotations,
 } from './security/SensitiveToolApproval.js';
+import {
+  POD_EXEC_TOOL_NAME,
+  PERMANENT_CODE_MODE_DENIALS,
+  annotateReadOnlyTool,
+  disabledToolDetails,
+} from './utils/ToolPolicy.js';
+import {
+  detectOptionalCapabilities,
+  type OptionalCapabilities,
+} from './plugins/OptionalCapabilityDetector.js';
+import {
+  createArgoCDTool,
+  createArgoTool,
+  createHelmTool,
+  directDomainOperations,
+  executeDomainTool,
+} from './tools/DirectDomainTools.js';
 
 export { VERSION };
 
 type MCPMode = 'code' | 'tools' | 'all';
 
-function getMCPMode(): MCPMode {
+export function getMCPMode(): MCPMode {
   const mode = process.env.MCP_MODE?.toLowerCase();
   if (mode === 'code' || mode === 'tools' || mode === 'all') {
     return mode;
   }
-  return 'all';
+  return 'code';
 }
 
-async function loadOptionalPlugins(server: MCPServer): Promise<void> {
-  const optionalPlugins = [new HelmToolsPlugin(), new ArgoToolsPlugin(), new ArgoCDToolsPlugin()];
-  for (const plugin of optionalPlugins) {
-    try {
-      await server.loadPlugin(plugin);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`Optional plugin '${plugin.name}' skipped: ${message}`);
-    }
-  }
+interface InternalCatalog {
+  server: MCPServer;
+  optional: OptionalCapabilities;
 }
 
-async function configureCodeModeServer(server: MCPServer): Promise<void> {
-  const config = loadCodeModeConfig();
+async function createInternalCatalog(): Promise<InternalCatalog> {
   const internalServer = new MCPServer({
     skipTransportErrorHandling: true,
     skipGracefulShutdown: true,
   });
-
   await internalServer.loadPlugin(new KubernetesToolsPlugin());
-  await loadOptionalPlugins(internalServer);
+  await internalServer.loadPlugin(new HelmToolsPlugin());
+
+  const optional = await detectOptionalCapabilities({
+    context: process.env.MCP_KUBE_CONTEXT?.trim() || undefined,
+  });
+  if (optional.argo) await internalServer.loadPlugin(new ArgoToolsPlugin());
+  if (optional.argocd) await internalServer.loadPlugin(new ArgoCDToolsPlugin());
+  return { server: internalServer, optional };
+}
+
+async function configureCodeModeServer(server: MCPServer): Promise<void> {
+  const config = loadCodeModeConfig();
+  const { server: internalServer } = await createInternalCatalog();
+  const configurableDenials = new Set(config.disabledTools.map(normalizeQualifiedToolName));
+  const allDenials = new Set([...PERMANENT_CODE_MODE_DENIALS, ...configurableDenials]);
+
+  const knownNames = new Set(internalServer.getTools().map((tool) => tool.name));
+  for (const toolName of configurableDenials) {
+    if (!knownNames.has(toolName)) throw new Error(`Unknown code-mode disabled tool: ${toolName}`);
+  }
 
   const toolExecutor = async (qualifiedName: string, args: unknown) => {
     const toolName = normalizeQualifiedToolName(qualifiedName);
-    if (isSensitiveCodeModeToolName(toolName)) {
+    if (allDenials.has(toolName)) {
       throw new Error(
-        `Tool '${toolName}' cannot run inside run_code. Call the guarded top-level '${toolName}' MCP tool so the user can approve it.`,
+        isGuardedToolName(toolName)
+          ? `Tool '${toolName}' cannot run inside run_code. Call the guarded top-level tool so the user can approve it.`
+          : `Tool '${toolName}' is disabled inside run_code by MCP code-mode policy.`,
       );
     }
     return internalServer.executeTool(toolName, args);
   };
 
   const runCodeTool = new RunCodeTool(config.sandbox);
-  runCodeTool.setDeniedTools(SENSITIVE_CODE_MODE_TOOL_NAMES);
+  runCodeTool.setDeniedTools(allDenials);
+  runCodeTool.setDisabledToolDetails(disabledToolDetails(configurableDenials));
   runCodeTool.setToolExecutor(toolExecutor);
   runCodeTool.setTools(internalServer.getTools());
 
   server.registerTool(runCodeTool.tool, (params) => runCodeTool.execute(params));
-  for (const toolName of SENSITIVE_CODE_MODE_TOOL_NAMES) {
-    const tool = internalServer.getTools().find((candidate) => candidate.name === toolName);
-    if (!tool) {
-      throw new Error(`Code mode requires sensitive tool '${toolName}', but it was not registered`);
-    }
+  const execTool = internalServer
+    .getTools()
+    .find((candidate) => candidate.name === POD_EXEC_TOOL_NAME);
+  if (!execTool) throw new Error(`Required tool '${POD_EXEC_TOOL_NAME}' was not registered`);
+  server.registerTool(withSensitiveToolAnnotations(execTool), (params, context) =>
+    sensitiveToolApprovalGuard.authorizeAndExecute(POD_EXEC_TOOL_NAME, params, context, () =>
+      internalServer.executeTool(POD_EXEC_TOOL_NAME, params),
+    ),
+  );
+  registerCodeModeResources(server, runCodeTool);
+}
 
-    server.registerTool(withSensitiveToolAnnotations(tool), (params, context) =>
-      sensitiveToolApprovalGuard.authorizeAndExecute(toolName, params, context, () =>
-        internalServer.executeTool(toolName, params),
-      ),
-    );
-  }
+function registerCodeModeResources(server: MCPServer, runCodeTool: RunCodeTool): void {
   server.registerResource({
     uri: 'file:///sys/global.d.ts',
     name: 'Global Type Definitions',
@@ -94,8 +124,7 @@ async function configureCodeModeServer(server: MCPServer): Promise<void> {
   } as Resource & { text: string });
   server.registerPrompt({
     name: 'code-mode',
-    description:
-      'Injects TypeScript definitions and API docs for Code Mode with tool overview and examples.',
+    description: 'TypeScript API documentation for the run_code environment.',
     arguments: [],
     getMessages: async () => [
       {
@@ -107,58 +136,90 @@ async function configureCodeModeServer(server: MCPServer): Promise<void> {
 }
 
 async function configureToolsModeServer(server: MCPServer): Promise<void> {
-  await server.loadPlugin(new KubernetesToolsPlugin());
-  await loadOptionalPlugins(server);
-}
-
-async function configureAllModeServer(server: MCPServer): Promise<void> {
-  await server.loadPlugin(new KubernetesToolsPlugin());
-  await loadOptionalPlugins(server);
-
-  const config = loadCodeModeConfig();
-  const runCodeTool = new RunCodeTool(config.sandbox);
-  runCodeTool.setToolExecutor(async (qualifiedName: string, args: unknown) =>
-    server.executeTool(qualifiedName, args),
-  );
-  runCodeTool.setTools(server.getTools());
-
-  server.registerTool(runCodeTool.tool, (params) => runCodeTool.execute(params));
-  server.registerResource({
-    uri: 'file:///sys/global.d.ts',
-    name: 'Global Type Definitions',
-    mimeType: 'application/typescript',
-    text: runCodeTool.generateGlobalDts(),
-  } as Resource & { text: string });
-  server.registerPrompt({
-    name: 'code-mode',
-    description:
-      'Injects TypeScript definitions and API docs for Code Mode with tool overview and examples.',
-    arguments: [],
-    getMessages: async () => [
+  const { server: internalServer, optional } = await createInternalCatalog();
+  const registerReadTool = (name: string, title: string) => {
+    const tool = internalServer.getTools().find((candidate) => candidate.name === name);
+    if (!tool) throw new Error(`Required internal tool '${name}' was not registered`);
+    server.registerTool(
       {
-        role: 'user',
-        content: { type: 'text', text: runCodeTool.getPromptContent() },
+        ...annotateReadOnlyTool(tool, title),
+        outputSchema:
+          tool.outputSchema ??
+          (name === 'kube_logs'
+            ? ({
+                type: ['object', 'string'],
+                description: 'Structured log records or requested text output.',
+              } as Tool['outputSchema'])
+            : ({
+                type: 'object',
+                description: 'Machine-readable result from the Kubernetes API.',
+              } as Tool['outputSchema'])),
       },
-    ],
-  });
+      (params) => internalServer.executeTool(name, params),
+    );
+  };
+
+  registerReadTool('kube_list', 'List Kubernetes Resources');
+  registerReadTool('kube_get', 'Get Kubernetes Resource');
+  registerReadTool('kube_logs', 'Read Kubernetes Pod Logs');
+
+  const helm = createHelmTool();
+  server.registerTool(helm, (params) =>
+    executeDomainTool(internalServer, [...directDomainOperations.helm], params),
+  );
+
+  const execTool = internalServer
+    .getTools()
+    .find((candidate) => candidate.name === POD_EXEC_TOOL_NAME);
+  if (!execTool) throw new Error(`Required tool '${POD_EXEC_TOOL_NAME}' was not registered`);
+  server.registerTool(withSensitiveToolAnnotations(execTool), (params, context) =>
+    sensitiveToolApprovalGuard.authorizeAndExecute(POD_EXEC_TOOL_NAME, params, context, () =>
+      internalServer.executeTool(POD_EXEC_TOOL_NAME, params),
+    ),
+  );
+
+  if (optional.argo) {
+    const argo = createArgoTool({
+      workflows: optional.argoWorkflows,
+      cronWorkflows: optional.argoCronWorkflows,
+    });
+    const operations = directDomainOperations.argo.filter((operation) =>
+      operation.publicName === 'cron_list' ? optional.argoCronWorkflows : optional.argoWorkflows,
+    );
+    server.registerTool(argo, (params) => executeDomainTool(internalServer, operations, params));
+  }
+  if (optional.argocd) {
+    const argocd = createArgoCDTool();
+    server.registerTool(argocd, (params) =>
+      executeDomainTool(internalServer, [...directDomainOperations.argocd], params),
+    );
+  }
 }
 
 export async function createServerForMode(
   mode: MCPMode,
   options: ConstructorParameters<typeof MCPServer>[0] = {},
 ): Promise<MCPServer> {
-  const server = new MCPServer(options);
+  const effectiveMode = mode === 'tools' ? 'tools' : 'code';
+  const server = new MCPServer({
+    ...options,
+    toolListCacheHint:
+      options.toolListCacheHint ??
+      (effectiveMode === 'tools'
+        ? { ttlMs: 60_000, cacheScope: 'private' }
+        : { ttlMs: 300_000, cacheScope: 'public' }),
+  });
 
   switch (mode) {
     case 'code':
+    case 'all':
       await configureCodeModeServer(server);
       break;
     case 'tools':
       await configureToolsModeServer(server);
       break;
-    case 'all':
     default:
-      await configureAllModeServer(server);
+      await configureCodeModeServer(server);
       break;
   }
 
@@ -168,12 +229,12 @@ export async function createServerForMode(
 function getReadyMessage(mode: MCPMode): string {
   switch (mode) {
     case 'code':
-      return 'KubeView MCP is running in code-mode. `run_code` plus approval-gated `kube_exec` and `kube_port` tools are exposed.';
+    case 'all':
+      return 'KubeView MCP is running in code mode with `run_code` and approval-gated `kube_pod_exec`.';
     case 'tools':
       return 'KubeView MCP is running in tools-mode. Only Kubernetes/Helm/Argo tools exposed.';
-    case 'all':
     default:
-      return 'KubeView MCP is running. Waiting for connections...';
+      return 'KubeView MCP is running in code mode.';
   }
 }
 

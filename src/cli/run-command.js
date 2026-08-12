@@ -39,7 +39,13 @@ function unwrapMcpToolResult(result) {
 
 // Create run_code tool instance for CLI usage
 function createRunCodeToolForCLI() {
-  const deniedCodeModeTools = new Set(['kube_exec', 'kube_port']);
+  const configured = Object.prototype.hasOwnProperty.call(
+    process.env,
+    'MCP_CODE_MODE_DISABLED_TOOLS',
+  )
+    ? process.env.MCP_CODE_MODE_DISABLED_TOOLS.split(',').map((name) => name.trim()).filter(Boolean)
+    : ['kube_port_forward'];
+  const deniedCodeModeTools = new Set(['kube_pod_exec', ...configured]);
   // Create a minimal tool executor that can call the other CLI commands
   const toolExecutor = async (toolName, args) => {
     // For CLI usage, we'll simulate calling other tools by creating instances

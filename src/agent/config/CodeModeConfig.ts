@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import type { MCPServerConfig } from '../bridge/MCPBridge.js';
+import { DEFAULT_CODE_MODE_DISABLED_TOOLS } from '../../utils/ToolPolicy.js';
 
 export const CodeModeConfigSchema = z.object({
   workspaceDir: z.string().default('./workspace'),
   enablePII: z.boolean().default(false),
+  disabledTools: z.array(z.string().min(1)).default([...DEFAULT_CODE_MODE_DISABLED_TOOLS]),
   sandbox: z
     .object({
       memoryLimitMb: z.number().optional(),

@@ -11,9 +11,11 @@ import { PassThrough } from 'node:stream';
  */
 export class PortForwardTool implements BaseTool {
   tool: Tool = {
-    name: 'kube_port',
+    name: 'kube_port_forward',
+    title: 'Forward a Local Port to Kubernetes',
     description: 'Temporary port-forward to a pod/service for local probing (runs with a timeout).',
     inputSchema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
       type: 'object',
       properties: {
         namespace: {
@@ -58,6 +60,14 @@ export class PortForwardTool implements BaseTool {
         },
       },
       required: ['remotePort'],
+      additionalProperties: false,
+    },
+    annotations: {
+      title: 'Forward a Local Port to Kubernetes',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
     },
   };
 

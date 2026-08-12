@@ -9,10 +9,12 @@ import { Readable, Writable } from 'node:stream';
  */
 export class ExecTool implements BaseTool {
   tool: Tool = {
-    name: 'kube_exec',
+    name: 'kube_pod_exec',
+    title: 'Execute Command in Kubernetes Pod',
     description:
       'Execute a command in a container of a pod via the Kubernetes API (no kubectl). Captures stdout/stderr and returns them when the command completes.',
     inputSchema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
       type: 'object',
       properties: {
         podName: {
@@ -70,6 +72,24 @@ export class ExecTool implements BaseTool {
         },
       },
       required: ['podName'],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: ['array', 'string'] },
+        stdout: { type: 'string' },
+        stderr: { type: 'string' },
+        status: {},
+      },
+      required: ['stdout', 'stderr'],
+    },
+    annotations: {
+      title: 'Execute Command in Kubernetes Pod',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
     },
   };
 

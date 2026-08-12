@@ -24,11 +24,12 @@ interface KubeLogLine {
 
 export class KubeLogTool implements BaseTool {
   tool: Tool = {
-    name: 'kube_log',
+    name: 'kube_logs',
+    title: 'Read Kubernetes Pod Logs',
     description:
       'Tail logs from multiple pods/containers with dynamic discovery, filters, and merged Kubernetes events. ' +
       'REQUIRED: Provide at least one pod identification method: podName (specific pod), labelSelector (e.g., "app=myapp"), ' +
-      'or ownerKind+ownerName (e.g., Deployment name). For a single pod, prefer kube_logs tool with podName.',
+      'or ownerKind+ownerName (e.g., Deployment name). Supports both one-shot and bounded streaming reads.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -36,7 +37,12 @@ export class KubeLogTool implements BaseTool {
           type: 'string',
           description:
             'Specific pod name to fetch logs from. Can be used alone or combined with other filters. ' +
-            'For single pod logs, consider using kube_logs tool instead.',
+            'For a single pod, provide podName and optionally container.',
+          optional: true,
+        },
+        name: {
+          type: 'string',
+          description: 'Alias for podName',
           optional: true,
         },
         namespace: {
@@ -74,6 +80,11 @@ export class KubeLogTool implements BaseTool {
         containerRegex: {
           type: 'string',
           description: 'Regex or substring filter applied to container names',
+          optional: true,
+        },
+        container: {
+          type: 'string',
+          description: 'Exact container name for single- or multi-pod reads',
           optional: true,
         },
         messageRegex: {
@@ -158,12 +169,14 @@ export class KubeLogTool implements BaseTool {
 
   async execute(params: any, client: KubernetesClient): Promise<any> {
     const namespace: string = params.namespace || client.getCurrentNamespace() || 'default';
-    const podNameParam: string | undefined = params.podName;
+    const podNameParam: string | undefined = params.podName || params.name;
     const ownerKind: OwnerKind | undefined = params.ownerKind;
     const ownerName: string | undefined = params.ownerName;
     const labelSelectorOverride: string | undefined = params.labelSelector;
     const podRegexStr: string | undefined = params.podRegex;
-    const containerRegexStr: string | undefined = params.containerRegex;
+    const containerRegexStr: string | undefined = params.container
+      ? `^${escapeRegExp(params.container)}$`
+      : params.containerRegex;
     const messageRegexStr: string | undefined = params.messageRegex;
     const excludeRegexStr: string | undefined = params.excludeRegex;
     const jsonPaths: JsonPathFilter[] = Array.isArray(params.jsonPaths) ? params.jsonPaths : [];
@@ -364,7 +377,7 @@ export class KubeLogTool implements BaseTool {
             `Suggestions:\n` +
             `  - Verify pod names and containers exist\n` +
             `  - Check container names match (use kube_get to inspect pod spec)\n` +
-            `  - For single pod logs, consider using kube_logs tool instead`,
+            `  - Verify the requested container filter`,
         );
       }
 

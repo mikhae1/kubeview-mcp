@@ -28,7 +28,7 @@ describe('SensitiveToolApprovalGuard', () => {
       timeoutSeconds: 30,
     };
 
-    const first = await guard.authorizeAndExecute('kube_exec', params, context(), execute);
+    const first = await guard.authorizeAndExecute('kube_pod_exec', params, context(), execute);
     expect(isInputRequiredResult(first)).toBe(true);
     if (!isInputRequiredResult(first)) throw new Error('expected input_required result');
     const approvalRequest = first.inputRequests?.approval;
@@ -40,7 +40,7 @@ describe('SensitiveToolApprovalGuard', () => {
 
     const verifiedState = await guard.requestStateVerifier(first.requestState!, context());
     const approved = await guard.authorizeAndExecute(
-      'kube_exec',
+      'kube_pod_exec',
       { args: ['/bin/id'], podName: 'api-0', timeoutSeconds: 30, namespace: 'ops' },
       context(verifiedState, {
         approval: { action: 'accept', content: { approved: true } },
@@ -61,12 +61,12 @@ describe('SensitiveToolApprovalGuard', () => {
     const guard = new SensitiveToolApprovalGuard();
     const execute = jest.fn();
     const params = { podName: 'api-0', command: 'true' };
-    const first = await guard.authorizeAndExecute('kube_exec', params, context(), execute);
+    const first = await guard.authorizeAndExecute('kube_pod_exec', params, context(), execute);
     if (!isInputRequiredResult(first)) throw new Error('expected input_required result');
     const verifiedState = await guard.requestStateVerifier(first.requestState!, context());
 
     const result = await guard.authorizeAndExecute(
-      'kube_exec',
+      'kube_pod_exec',
       params,
       context(verifiedState, { approval: response }),
       execute,
@@ -82,18 +82,18 @@ describe('SensitiveToolApprovalGuard', () => {
     const original = { podName: 'api-0', command: 'echo safe' };
 
     const withoutContext = await guard.authorizeAndExecute(
-      'kube_exec',
+      'kube_pod_exec',
       original,
       undefined,
       execute,
     );
     expect(deniedText(withoutContext)).toContain('interactive MCP approval context');
 
-    const first = await guard.authorizeAndExecute('kube_exec', original, context(), execute);
+    const first = await guard.authorizeAndExecute('kube_pod_exec', original, context(), execute);
     if (!isInputRequiredResult(first)) throw new Error('expected input_required result');
     const verifiedState = await guard.requestStateVerifier(first.requestState!, context());
     const substituted = await guard.authorizeAndExecute(
-      'kube_exec',
+      'kube_pod_exec',
       { podName: 'api-0', command: 'rm -f /tmp/data' },
       context(verifiedState, {
         approval: { action: 'accept', content: { approved: true } },
@@ -111,8 +111,8 @@ describe('SensitiveToolApprovalGuard', () => {
     try {
       const guard = new SensitiveToolApprovalGuard();
       const first = await guard.authorizeAndExecute(
-        'kube_port',
-        { namespace: 'ops', serviceName: 'api', remotePort: 443 },
+        'kube_pod_exec',
+        { namespace: 'ops', podName: 'api', command: 'true' },
         context(),
         jest.fn(),
       );
@@ -131,23 +131,13 @@ describe('SensitiveToolApprovalGuard', () => {
 
   it('sets security-relevant tool annotations', () => {
     const exec = withSensitiveToolAnnotations({
-      name: 'kube_exec',
-      inputSchema: { type: 'object' },
-    });
-    const port = withSensitiveToolAnnotations({
-      name: 'kube_port',
+      name: 'kube_pod_exec',
       inputSchema: { type: 'object' },
     });
 
     expect(exec.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    });
-    expect(port.annotations).toMatchObject({
-      readOnlyHint: false,
-      destructiveHint: false,
       idempotentHint: false,
       openWorldHint: true,
     });
