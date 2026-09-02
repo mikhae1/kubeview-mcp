@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-09-02
+
+### Changed
+- Version bump to 2.0.1
+
+
 ## [2.0.0] - 2026-08-12
 
 ### Added
@@ -18,7 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Refactor KubernetesClient to utilize client-node auth/TLS options, simplifying request handling. Update GetResourceTool to support aliases for resourceType and implement event listing functionality. Add tests for GetResourceTool to verify new features and aliases.**
 - **Update CHANGELOG for MCP 2026-07-28 migration, requiring Node.js 20+. Migrate to split TypeScript SDK v2 packages, removing sessionful HTTP mode. Enhance Streamable HTTP support with modern request handling and stateless protocol features. Update dependencies in package.json and package-lock.json.**
 - **Enhance MCP publisher functionality by adding permission checks and server name validation. Update token parsing to handle claims and implement logout on namespace mismatch during publishing. Add tests for reauthentication flow.**
-
 
 ## [1.9.5] - 2026-08-05
 
