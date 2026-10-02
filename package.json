@@ -61,7 +61,7 @@
     "publish:git": "tsx scripts/release-publish.ts git",
     "publish:mcp": "tsx scripts/publish-mcp.ts",
     "publish:all": "tsx scripts/release-publish.ts all",
-    "release:publish": "npm run publish:all"
+    "publish": "npm run publish:all"
   },
   "keywords": [
     "kubernetes",
