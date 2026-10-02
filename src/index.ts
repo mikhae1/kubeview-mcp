@@ -42,6 +42,16 @@ import {
 } from './tools/DirectDomainTools.js';
 
 export { VERSION };
+export type {
+  DiagnoseInput,
+  DiagnoseResult,
+  DiagnosticFinding,
+  DiagnosticEvidence,
+  CollectionCoverage,
+  CollectionError,
+  ResourceRef,
+  WorkloadKind,
+} from './kubernetes/diagnostics/types.js';
 
 type MCPMode = 'code' | 'tools' | 'all';
 

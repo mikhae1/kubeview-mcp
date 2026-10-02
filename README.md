@@ -141,6 +141,31 @@ Inside `run_code`:
 
 Pod exec approval uses MCP elicitation and fails closed. The standalone `npm run code-mode` launcher has no trusted approval UI, so it always denies pod exec.
 
+### Workload diagnosis
+
+Diagnose Pods, Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, and CronJobs in one code-mode call:
+
+```ts
+return await tools.kubernetes.diagnose({
+  resourceType: 'deployment',
+  name: 'payments-api',
+  namespace: 'payments',
+  includeLogs: true,
+});
+```
+
+Resource types default to `pod` and accept case-insensitive singular or plural names. Namespace defaults to the current context, then `default`. Diagnosis follows controller ownership by UID and correlates status, events, required configuration keys, image-pull Secrets, PVCs, and failing-container logs. Configuration and Secret values are never returned. Log and event text honor `MCP_HIDE_SENSITIVE`.
+
+To diagnose a Pod from the CLI:
+
+```bash
+npm run command -- kube_diagnose --name monitor-eks-aid-847484f765-4hwzz
+```
+
+For controllers, add `--resourceType deployment` (or another supported type). Add `--namespace` when the workload is outside the current namespace.
+
+Results contain `target`, `context`, `observedAt`, `health`, `summary`, `findings`, `evidence`, and `coverage`. Findings reference evidence and distinguish historical failures from current problems; possible causes are separate from observed facts. Missing optional configuration is expected. Forbidden, unavailable, or missing required reads remain visible in `coverage.errors`; truncation and skipped reads appear in `coverage.truncations`. Health is `healthy`, `degraded`, or `unknown`; a confirmed failure can be reported even when collection is incomplete.
+
 ### Customizing denials
 
 `MCP_CODE_MODE_DISABLED_TOOLS` (comma-separated) controls which capabilities are blocked inside `run_code`. Resolution order:

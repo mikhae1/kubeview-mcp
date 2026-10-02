@@ -7,11 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-10-02
+
+### Added
+- Add code-mode `tools.kubernetes.diagnose` for Pods, Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, and CronJobs. Correlate owned resources, events, configuration references, PVCs, and bounded failing-container logs with explicit partial-result coverage.
+
+### Fixed
+- Copy resolved tool results into the isolated-vm sandbox so code can inspect structured result fields.
+
 ## [2.0.2] - 2026-09-28
 
 ### Fixed
 - **(fix) Update package-lock.json to reflect dependency version upgrades for @humanfs/core (0.19.1 to 0.19.2), @humanfs/node (0.16.6 to 0.16.8), and js-yaml (3.15.1 to 3.15.2). Introduce @humanfs/types (0.15.0) as a new dependency and update @humanwhocodes/retry (0.3.0 to 0.4.0).**
-
 
 ## [2.0.1] - 2026-09-02
 

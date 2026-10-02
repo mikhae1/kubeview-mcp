@@ -20,6 +20,7 @@ const createMockTool = (name: string) => ({
 // Mock the tools module (consolidated)
 jest.mock('../../src/tools/kubernetes/index.js', () => {
   return {
+    KubeDiagnoseTool: jest.fn().mockImplementation(() => createMockTool('kube_diagnose')),
     KubeListTool: jest.fn().mockImplementation(() => createMockTool('kube_list')),
     KubeMetricsTool: jest.fn().mockImplementation(() => createMockTool('kube_metrics')),
     GetResourceTool: jest.fn().mockImplementation(() => createMockTool('kube_get')),
@@ -134,11 +135,12 @@ describe('KubernetesToolsPlugin', () => {
     it('should initialize and register all consolidated tools', async () => {
       await plugin.initialize(mockServer);
 
-      expect(mockServer.registerTool).toHaveBeenCalledTimes(7);
+      expect(mockServer.registerTool).toHaveBeenCalledTimes(8);
 
       // Verify some specific tools are registered
       const toolNames = mockServer.registerTool.mock.calls.map((call) => call[0].name);
       expect(toolNames).toContain('kube_list');
+      expect(toolNames).toContain('kube_diagnose');
       expect(toolNames).toContain('kube_metrics');
       expect(toolNames).toContain('kube_get');
       expect(toolNames).toContain('kube_logs');

@@ -146,7 +146,7 @@ export class IVMSandboxManager implements SandboxRuntime {
           const bridge = globalThis.__callMCPToolBridge;
           return bridge.apply(undefined, [qualifiedName, args], {
             arguments: { copy: true },
-            result: { promise: true }
+            result: { promise: true, copy: true }
           });
         };
       `,

@@ -6,6 +6,7 @@ import winston from 'winston';
 import {
   type BaseTool,
   KubeListTool,
+  KubeDiagnoseTool,
   KubeMetricsTool,
   GetResourceTool,
   PortForwardTool,
@@ -39,6 +40,7 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
   protected createToolInstances(): BaseTool[] {
     return [
       new KubeListTool(),
+      new KubeDiagnoseTool(),
       new KubeMetricsTool(),
       new GetResourceTool(),
       new KubeLogTool(),
@@ -104,6 +106,8 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
     const cmd = plugin.commandMap.get(commandName);
     if (!cmd) throw new Error(`Unknown tool: ${commandName}`);
     const execPromise = cmd.execute(params as any, client);
+    // Diagnosis owns its deadline so supplemental timeouts can return partial evidence.
+    if (cmd.tool.name === 'kube_diagnose') return execPromise;
     const timeoutMs = plugin.computeGlobalTimeoutMs(params);
     // Use BaseToolsPlugin timeout helper
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -178,6 +182,7 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
         server.registerTool(command.tool, async (params: unknown) => {
           const client = await this.createOrReuseClient();
           const execPromise = command.execute(params as any, client);
+          if (command.tool.name === 'kube_diagnose') return execPromise;
           const timeoutMs = this.computeGlobalTimeoutMs(params);
           return this.withTimeout(execPromise, timeoutMs, command.tool?.name);
         });
