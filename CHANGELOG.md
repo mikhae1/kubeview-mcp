@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report otherwise healthy diagnostic results as `unknown` when collection is incomplete. Distinguish forbidden dependency reads from confirmed missing resources and avoid fabricated missing-endpoint/network-policy findings.
 - Preserve HTTP status codes on raw Kubernetes read errors and honor paged metrics requests instead of using the unpaged metrics shortcut.
 
+## [2.2.0] - 2026-10-10
+
+### Added
+- **(feat) Enhance Kubernetes resource handling with paged discovery and coverage tracking**
+
+### Changed
+- **(feat) Enhance ConfigMap and Metric operations with coverage tracking and sanitization**
+
+
 ## [2.1.0] - 2026-10-02
 
 ### Added
