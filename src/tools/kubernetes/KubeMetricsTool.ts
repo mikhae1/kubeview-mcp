@@ -1,4 +1,5 @@
 import { Tool } from '@modelcontextprotocol/server';
+import { ReadCoverage } from '../../kubernetes/diagnostics/ReadCoverage.js';
 import { BaseTool, CommonSchemas } from './BaseTool.js';
 import { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
 import {
@@ -87,6 +88,23 @@ export class KubeMetricsTool implements BaseTool {
   };
 
   async execute(params: any, client: KubernetesClient): Promise<any> {
+    const tracker = new ReadCoverage();
+    if (params?.diagnostics === false)
+      tracker.skip('Metric diagnostics disabled by diagnostics=false.');
+    if (params?.fetchPodSpecs === false)
+      tracker.skip('Pod spec enrichment disabled by fetchPodSpecs=false.');
+    if (!params?.prometheusQueries?.length) tracker.skip('Prometheus queries were not requested.');
+    const result = await this.executeMetrics(params, tracker.client(client));
+    if (result.error)
+      tracker.recordError(new Error(String(result.error)), 'collect metrics', {
+        kind: 'Metrics',
+        name: params?.podName ?? '*',
+        namespace: params?.namespace ?? '*',
+      });
+    return { ...result, coverage: tracker.coverage };
+  }
+
+  private async executeMetrics(params: any, client: KubernetesClient): Promise<any> {
     const {
       scope = 'all',
       namespace,

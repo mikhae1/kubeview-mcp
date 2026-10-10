@@ -1,5 +1,6 @@
 import { Tool } from '@modelcontextprotocol/server';
 import { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
+import { ReadCoverage } from '../../kubernetes/diagnostics/ReadCoverage.js';
 import { HelmReleaseOperations } from '../../kubernetes/resources/HelmReleaseOperations.js';
 import {
   HelmEventSummary,
@@ -82,6 +83,28 @@ export class HelmDebugTool implements HelmBaseTool {
   };
 
   async execute(params: any, client?: KubernetesClient): Promise<any> {
+    if (!client)
+      throw new Error('helm_debug requires a Kubernetes client for native live resource lookup');
+    const tracker = new ReadCoverage();
+    if (params?.includeEvents === false)
+      tracker.skip('Helm event collection disabled by includeEvents=false.');
+    if (params?.includeHistory === false)
+      tracker.skip('Helm history collection disabled by includeHistory=false.');
+    const result = await this.executeDebug(params, tracker.client(client), tracker);
+    if (!tracker.coverage.complete && result.health.overall === 'healthy') {
+      result.health.overall = 'unknown';
+      result.diagnosis.overall = 'unknown';
+      result.diagnosis.summary =
+        'Collection is incomplete; review coverage before concluding the release is healthy.';
+    }
+    return { ...result, coverage: tracker.coverage };
+  }
+
+  private async executeDebug(
+    params: any,
+    client: KubernetesClient,
+    tracker: ReadCoverage,
+  ): Promise<any> {
     if (!client) {
       throw new Error('helm_debug requires a Kubernetes client for native live resource lookup');
     }
@@ -111,8 +134,13 @@ export class HelmDebugTool implements HelmBaseTool {
       });
       const manifest = release.release.manifest || '';
       const resources = await getHelmLiveResources(client, manifest, resolvedNamespace);
+      for (const resource of resources) {
+        if (resource.state === 'unsupported') {
+          tracker.truncate(`Unsupported Helm resource: ${resource.ref.kind}/${resource.ref.name}.`);
+        }
+      }
       const events = includeEvents
-        ? await getHelmResourceEvents(client, resources, Number(eventLimit) || 10)
+        ? await getHelmResourceEvents(client, resources, Number(eventLimit) || 10, tracker)
         : [];
       const warningEvents = events.filter((event) => event.type === 'Warning');
       const health = summarizeHelmResourceHealth(resources, events);
@@ -143,6 +171,8 @@ export class HelmDebugTool implements HelmBaseTool {
           releaseName,
           namespace: resolvedNamespace,
         });
+        if (history.length > (Number(historyLimit) || 5))
+          tracker.truncate('Helm revision history was truncated by historyLimit.');
         result.history = history.slice(0, Number(historyLimit) || 5).map((entry) => ({
           revision: entry.revision,
           updated: entry.updated,

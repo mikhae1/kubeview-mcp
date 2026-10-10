@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Add opt-in paged Kubernetes resource discovery via `view: "summary" | "full"`, `limit`, and `continue` on `kube_list` and unnamed `kube_get` calls. Preserve continuation tokens, selectors, resource versions, and page counts; omit Secret values from paged responses.
+- Add per-call `coverage` to cluster/storage overviews, resource details, metrics, and Helm debug results, recording failed reads, timeouts, unvisited pages, and deliberately skipped checks.
+
+### Fixed
+- Report otherwise healthy diagnostic results as `unknown` when collection is incomplete. Distinguish forbidden dependency reads from confirmed missing resources and avoid fabricated missing-endpoint/network-policy findings.
+- Preserve HTTP status codes on raw Kubernetes read errors and honor paged metrics requests instead of using the unpaged metrics shortcut.
+
 ## [2.1.0] - 2026-10-02
 
 ### Added

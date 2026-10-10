@@ -55,7 +55,7 @@ describe('KubeListTool', () => {
 
     const result = await tool.execute({}, client);
 
-    expect(result).toBe(diagnostics);
+    expect(result).toMatchObject({ ...diagnostics, coverage: { complete: true, errors: [] } });
     expect(diagSpy).toHaveBeenCalledWith(client);
   });
 

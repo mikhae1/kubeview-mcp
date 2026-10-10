@@ -84,7 +84,12 @@ describe('KubeMetricsTool', () => {
 
     it('should throw error when podName is provided without namespace', async () => {
       const r = await tool.execute({ scope: 'pods', podName: 'test-pod' }, mockClient);
-      expect(r).toEqual({ normalizedPods: [], normalizedNodes: [], error: 'No data' });
+      expect(r).toMatchObject({
+        normalizedPods: [],
+        normalizedNodes: [],
+        error: 'No data',
+        coverage: { complete: false },
+      });
     });
 
     it('should return null pod when specific pod metrics not found', async () => {

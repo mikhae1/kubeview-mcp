@@ -1,3 +1,11 @@
+import { ReadCoverage } from '../../kubernetes/diagnostics/ReadCoverage.js';
+import {
+  BUILTIN_RESOURCES,
+  listingSchema,
+  listResourcePage,
+  pagedListingRequested,
+  validateListing,
+} from './ResourceListing.js';
 import { Tool } from '@modelcontextprotocol/server';
 import { BaseTool, CommonSchemas } from './BaseTool.js';
 import { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
@@ -52,6 +60,7 @@ export class KubeListTool implements BaseTool {
             'configmap',
           ],
         },
+        ...listingSchema,
         namespace: CommonSchemas.namespace,
         labelSelector: CommonSchemas.labelSelector,
         fieldSelector: CommonSchemas.fieldSelector,
@@ -123,6 +132,97 @@ export class KubeListTool implements BaseTool {
   };
 
   async execute(params: any, client: KubernetesClient): Promise<any> {
+    const tracker = new ReadCoverage();
+    const observedClient = tracker.client(client);
+    if (pagedListingRequested(params)) {
+      validateListing(params);
+      const resourceType =
+        params.resourceType ||
+        (params.namespace || params.labelSelector || params.fieldSelector ? 'pod' : undefined);
+      const descriptor = BUILTIN_RESOURCES[resourceType];
+      if (!descriptor)
+        throw new Error('Paged listings require a supported resourceType (or pod selectors).');
+      if (
+        ['includeEvents', 'includePods', 'includeCSI', 'includeQuotas'].some(
+          (key) => params[key] === true,
+        )
+      ) {
+        throw new Error(
+          'Paged listings do not support diagnostic enrichment; use kube_get or kube_diagnose for details.',
+        );
+      }
+      const fieldSelector =
+        [params.fieldSelector, params.name ? `metadata.name=${params.name}` : undefined]
+          .filter(Boolean)
+          .join(',') || undefined;
+      const result = await listResourcePage(
+        observedClient,
+        descriptor,
+        { ...params, fieldSelector },
+        (item) =>
+          (!params.storageClass || item.spec?.storageClassName === params.storageClass) &&
+          (!params.reclaimPolicy ||
+            item.spec?.persistentVolumeReclaimPolicy === params.reclaimPolicy) &&
+          (!params.accessMode || item.spec?.accessModes?.includes(params.accessMode)) &&
+          (!params.volumeMode || item.spec?.volumeMode === params.volumeMode),
+      );
+      tracker.skip(
+        'Paged resource lists omit diagnostic enrichment; use kube_get or kube_diagnose.',
+      );
+      return { ...result, coverage: tracker.coverage };
+    }
+    const result = await this.executeLegacy(params, observedClient);
+    // Preserve legacy array/list shapes; diagnostic objects gain additive coverage.
+    if (!result || Array.isArray(result)) return result;
+    if (
+      !params?.resourceType &&
+      !params?.namespace &&
+      !params?.labelSelector &&
+      !params?.fieldSelector
+    ) {
+      if (!tracker.coverage.complete) {
+        for (const section of [result.health, result.security, result.resources]) {
+          if (section && ['healthy', 'good'].includes(section.overallStatus))
+            section.overallStatus = 'unknown';
+        }
+        if (result.insights?.summary) {
+          const recommendation = result.insights.summary.overallRecommendation;
+          const gap =
+            'Collection is incomplete. Review coverage errors and truncations before concluding the cluster is healthy.';
+          result.insights.summary.overallRecommendation = recommendation?.includes(
+            'appears healthy',
+          )
+            ? gap
+            : `${recommendation ?? ''} ${gap}`.trim();
+        }
+      }
+    } else if (!['persistentvolume', 'persistentvolumeclaim'].includes(params?.resourceType)) {
+      return result;
+    }
+    if (['persistentvolume', 'persistentvolumeclaim'].includes(params?.resourceType)) {
+      if (params.includeAnalysis === false)
+        tracker.skip('Storage analysis disabled by includeAnalysis=false.');
+      for (const option of [
+        'includeEvents',
+        'includeCSI',
+        ...(params.resourceType === 'persistentvolumeclaim'
+          ? ['includePods', 'includeQuotas']
+          : []),
+      ]) {
+        if (!params[option]) tracker.skip(`${option} enrichment was not requested.`);
+      }
+      if (
+        params.resourceType === 'persistentvolumeclaim' &&
+        params.includeQuotas &&
+        !params.namespace
+      ) {
+        tracker.truncate('Quota diagnostics require an explicit namespace and were skipped.');
+      }
+    }
+    return { ...result, coverage: tracker.coverage };
+  }
+
+  private async executeLegacy(params: any, client: KubernetesClient): Promise<any> {
     const {
       resourceType,
       namespace,
@@ -419,9 +519,7 @@ export class KubeListTool implements BaseTool {
       client.autoscaling
         .listHorizontalPodAutoscalerForAllNamespaces({})
         .catch(() => ({ items: [] as any[] }) as any),
-      client.networking
-        .listNetworkPolicyForAllNamespaces({})
-        .catch(() => ({ items: [] as any[] }) as any),
+      client.networking.listNetworkPolicyForAllNamespaces({}).catch(() => undefined),
       client.core.listSecretForAllNamespaces({}).catch(() => ({ items: [] as any[] }) as any),
     ]);
 
@@ -451,7 +549,9 @@ export class KubeListTool implements BaseTool {
       podsResp?.items || [],
       servicesResp?.items || [],
       secretsResp?.items || [],
-      networkPoliciesResp?.items || [],
+      networkPoliciesResp?.metadata?._continue || (networkPoliciesResp?.metadata as any)?.continue
+        ? undefined
+        : networkPoliciesResp?.items,
       namespacesResp?.items || [],
     );
 
@@ -804,11 +904,11 @@ export class KubeListTool implements BaseTool {
   ): Promise<{
     drivers: any[];
     attachmentsByPV: Record<string, any[]>;
-    driverPresenceByPV: Record<string, { driver?: string; present: boolean }>;
+    driverPresenceByPV: Record<string, { driver?: string; present?: boolean }>;
     storageClassSummary: Record<string, number>;
   }> {
     const [driversResp, attachmentsResp] = await Promise.all([
-      client.storage.listCSIDriver().catch(() => ({ items: [] as any[] })),
+      client.storage.listCSIDriver().catch(() => undefined),
       client.storage.listVolumeAttachment().catch(() => ({ items: [] as any[] })),
     ]);
 
@@ -831,14 +931,24 @@ export class KubeListTool implements BaseTool {
       });
     }
 
-    const driverPresenceByPV: Record<string, { driver?: string; present: boolean }> = {};
+    const driverPresenceByPV: Record<string, { driver?: string; present?: boolean }> = {};
     const storageClassSummary: Record<string, number> = {};
     for (const pv of pvs) {
       const name = pv?.metadata?.name || '';
       const scName = pv?.spec?.storageClassName || 'default';
       storageClassSummary[scName] = (storageClassSummary[scName] || 0) + 1;
       const driver = pv?.spec?.csi?.driver;
-      driverPresenceByPV[name] = { driver, present: driver ? driverNames.has(driver) : false };
+      driverPresenceByPV[name] = {
+        driver,
+        present:
+          driver && driverNames.has(driver)
+            ? true
+            : !driversResp ||
+                driversResp.metadata?._continue ||
+                (driversResp.metadata as any)?.continue
+              ? undefined
+              : false,
+      };
     }
 
     return { drivers, attachmentsByPV, driverPresenceByPV, storageClassSummary };
@@ -1499,7 +1609,7 @@ export class KubeListTool implements BaseTool {
     pods: any[],
     _services: any[],
     _secrets: any[],
-    networkPolicies: any[],
+    networkPolicies: any[] | undefined,
     namespaces: any[],
   ): any {
     const issues: any[] = [];
@@ -1546,10 +1656,10 @@ export class KubeListTool implements BaseTool {
     }
 
     // Services without network policies
-    const namespacesWithoutNetPol = namespaces
+    const namespacesWithoutNetPol = (networkPolicies ? namespaces : [])
       .filter((ns: any) => {
         const nsName = ns?.metadata?.name;
-        return !networkPolicies.some((np: any) => np?.metadata?.namespace === nsName);
+        return !networkPolicies?.some((np: any) => np?.metadata?.namespace === nsName);
       })
       .filter((ns: any) => !['kube-system', 'kube-public'].includes(ns?.metadata?.name));
 
@@ -1584,7 +1694,9 @@ export class KubeListTool implements BaseTool {
       summary: {
         privilegedPods: privilegedPods.length,
         podsWithoutLimits: podsWithoutLimits.length,
-        namespacesWithNetworkPolicies: namespaces.length - namespacesWithoutNetPol.length,
+        namespacesWithNetworkPolicies: networkPolicies
+          ? namespaces.length - namespacesWithoutNetPol.length
+          : undefined,
         totalNamespaces: namespaces.length,
         podsWithCustomSA: pods.length - podsUsingDefaultSA.length,
       },

@@ -1,3 +1,10 @@
+import { ReadCoverage, apiStatusCode } from '../../kubernetes/diagnostics/ReadCoverage.js';
+import {
+  listingSchema,
+  listResourcePage,
+  pagedListingRequested,
+  validateListing,
+} from './ResourceListing.js';
 import {
   inspectPodBasics,
   inspectDeploymentBasics,
@@ -23,6 +30,9 @@ export class GetResourceTool implements BaseTool {
     inputSchema: {
       type: 'object',
       properties: {
+        ...listingSchema,
+        labelSelector: CommonSchemas.labelSelector,
+        fieldSelector: CommonSchemas.fieldSelector,
         resourceType: {
           type: 'string',
           description:
@@ -75,6 +85,40 @@ export class GetResourceTool implements BaseTool {
   };
 
   async execute(params: any, client: KubernetesClient): Promise<any> {
+    const tracker = new ReadCoverage();
+    const observedClient = tracker.client(client);
+    const input = this.resolveInputParams(params, observedClient);
+    if (pagedListingRequested(params)) {
+      validateListing(params);
+      if (input.name)
+        throw new Error('view, limit and continue apply only to listings without a name.');
+      const descriptor = await this.resolveApiResource(observedClient, input.resourceType);
+      const result = await listResourcePage(observedClient, descriptor, input);
+      tracker.skip(
+        'Paged lists omit events and diagnostics; request a named resource for details.',
+      );
+      return { ...result, coverage: tracker.coverage };
+    }
+    if (input.includeEvents === false)
+      tracker.skip('Event collection disabled by includeEvents=false.');
+    if (input.includeDiagnostics === false)
+      tracker.skip('Diagnostics disabled by includeDiagnostics=false.');
+    const result = await this.executeLegacy(params, observedClient, tracker);
+    if (
+      result?.diagnostics &&
+      (!tracker.coverage.complete || input.includeDiagnostics === false) &&
+      result.diagnostics.health === 'healthy'
+    ) {
+      result.diagnostics.health = 'unknown';
+    }
+    return { ...result, coverage: tracker.coverage };
+  }
+
+  private async executeLegacy(
+    params: any,
+    client: KubernetesClient,
+    tracker: ReadCoverage,
+  ): Promise<any> {
     try {
       const {
         resourceType,
@@ -130,6 +174,7 @@ export class GetResourceTool implements BaseTool {
           });
         case 'configmap':
           return await this.describeConfigMap(client, {
+            tracker,
             name,
             namespace,
             skipSanitize,
@@ -139,6 +184,7 @@ export class GetResourceTool implements BaseTool {
           });
         case 'secret':
           return await this.describeSecret(client, {
+            tracker,
             name,
             namespace,
             includeEvents,
@@ -584,8 +630,8 @@ export class GetResourceTool implements BaseTool {
         await client.rbac.readClusterRole({ name: roleRef.name });
         roleExists = true;
       }
-    } catch {
-      roleExists = false;
+    } catch (error) {
+      roleExists = apiStatusCode(error) === 404 ? false : undefined;
     }
 
     const events = args.includeEvents
@@ -644,8 +690,8 @@ export class GetResourceTool implements BaseTool {
         await client.rbac.readClusterRole({ name: roleRef.name });
         roleExists = true;
       }
-    } catch {
-      roleExists = false;
+    } catch (error) {
+      roleExists = apiStatusCode(error) === 404 ? false : undefined;
     }
 
     const events = args.includeEvents
@@ -1054,7 +1100,7 @@ export class GetResourceTool implements BaseTool {
       const selector = (service as any)?.spec?.selector || {};
       const hasSelector = selector && Object.keys(selector).length > 0;
       const readyCount = endpoints?.readyAddresses?.length || 0;
-      if (hasSelector && readyCount === 0) {
+      if (hasSelector && endpoints && readyCount === 0) {
         findings.push({
           severity: 'critical',
           reason: 'NoReadyEndpoints',
@@ -1197,6 +1243,7 @@ export class GetResourceTool implements BaseTool {
   private async describeConfigMap(
     client: KubernetesClient,
     args: {
+      tracker: ReadCoverage;
       name: string;
       namespace: string;
       skipSanitize?: boolean;
@@ -1211,7 +1258,7 @@ export class GetResourceTool implements BaseTool {
       skipSanitize: !!args.skipSanitize,
     });
 
-    let referencedBy: string[] = [];
+    let referencedBy: string[] | undefined = [];
     try {
       const pods = await client.core.listNamespacedPod({ namespace: args.namespace });
       const items = (pods as any).items || [];
@@ -1226,9 +1273,10 @@ export class GetResourceTool implements BaseTool {
         );
         if (podName && (vMount || envFrom || envKeyRef)) referencedBy.push(podName);
       }
+      if (referencedBy.length > 20) args.tracker.truncate('Pod references are limited to 20.');
       referencedBy = referencedBy.slice(0, 20);
     } catch {
-      // ignore
+      referencedBy = undefined;
     }
 
     const events = args.includeEvents
@@ -1241,7 +1289,7 @@ export class GetResourceTool implements BaseTool {
       message: string;
     }> = [];
     if (args.includeDiagnostics) {
-      if ((referencedBy || []).length === 0) {
+      if (args.tracker.coverage.complete && referencedBy && referencedBy.length === 0) {
         findings.push({
           severity: 'info',
           reason: 'UnreferencedConfigMap',
@@ -1281,6 +1329,7 @@ export class GetResourceTool implements BaseTool {
   private async describeSecret(
     client: KubernetesClient,
     args: {
+      tracker: ReadCoverage;
       name: string;
       namespace: string;
       includeEvents: boolean;
@@ -1291,7 +1340,7 @@ export class GetResourceTool implements BaseTool {
     const secOps = new SecretOperations(client);
     const formatted = await secOps.getFormatted(args.name, { namespace: args.namespace });
 
-    let referencedBy: string[] = [];
+    let referencedBy: string[] | undefined = [];
     try {
       const pods = await client.core.listNamespacedPod({ namespace: args.namespace });
       const items = (pods as any).items || [];
@@ -1306,9 +1355,10 @@ export class GetResourceTool implements BaseTool {
         );
         if (podName && (vMount || envFrom || envKeyRef)) referencedBy.push(podName);
       }
+      if (referencedBy.length > 20) args.tracker.truncate('Pod references are limited to 20.');
       referencedBy = referencedBy.slice(0, 20);
     } catch {
-      // ignore
+      referencedBy = undefined;
     }
 
     const events = args.includeEvents
@@ -1321,7 +1371,7 @@ export class GetResourceTool implements BaseTool {
       message: string;
     }> = [];
     if (args.includeDiagnostics) {
-      if ((referencedBy || []).length === 0) {
+      if (args.tracker.coverage.complete && referencedBy && referencedBy.length === 0) {
         findings.push({
           severity: 'info',
           reason: 'UnreferencedSecret',

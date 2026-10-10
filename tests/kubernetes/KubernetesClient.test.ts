@@ -8,6 +8,8 @@ import { Logger } from 'winston';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
+import { EventEmitter } from 'node:events';
+import * as https from 'https';
 
 // Tell Jest to use the manual mock
 // Tell Jest to use the manual mock
@@ -21,6 +23,7 @@ jest.mock('@kubernetes/client-node', () => {
   };
 });
 jest.mock('fs');
+jest.mock('https', () => ({ request: jest.fn() }));
 
 describe('KubernetesClient', () => {
   let mockLogger: jest.Mocked<Logger>;
@@ -57,6 +60,7 @@ describe('KubernetesClient', () => {
       loadFromCluster: jest.fn(),
       loadFromOptions: jest.fn(),
       setCurrentContext: jest.fn(),
+      applyToHTTPSOptions: jest.fn().mockResolvedValue(undefined),
       makeApiClient: jest.fn((apiType: any) => {
         if (apiType === k8s.CoreV1Api) {
           return {
@@ -77,6 +81,48 @@ describe('KubernetesClient', () => {
 
     // Mock k8s module
     mockKubeConfig.makeApiClient.mockReturnValue(mockCoreV1Api);
+  });
+
+  describe('raw Kubernetes reads', () => {
+    function mockResponse(status: number, body: unknown): void {
+      (https.request as jest.Mock).mockImplementation((_options, callback) => {
+        const response = Object.assign(new EventEmitter(), {
+          statusCode: status,
+          statusMessage: status === 403 ? 'Forbidden' : 'OK',
+          setEncoding: jest.fn(),
+        });
+        const request = Object.assign(new EventEmitter(), {
+          end: () => {
+            callback(response);
+            response.emit('data', JSON.stringify(body));
+            response.emit('end');
+          },
+        });
+        return request;
+      });
+    }
+
+    it('preserves HTTP status for coverage classification', async () => {
+      mockResponse(403, { message: 'private error body' });
+      const client = new KubernetesClient();
+      await expect(client.getRaw('/api/v1/pods')).rejects.toMatchObject({ statusCode: 403 });
+    });
+
+    it('forwards pagination query parameters for raw metrics pages', async () => {
+      const page = { metadata: { continue: 'next' }, items: [] };
+      mockResponse(200, page);
+      const client = new KubernetesClient();
+      await expect(
+        client.getRaw('/apis/metrics.k8s.io/v1beta1/pods?limit=1&continue=a%2B%2F'),
+      ).resolves.toEqual(page);
+      expect(https.request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: '/apis/metrics.k8s.io/v1beta1/pods?limit=1&continue=a%2B%2F',
+        }),
+        expect.any(Function),
+      );
+      expect(mockKubeConfig.applyToHTTPSOptions).toHaveBeenCalled();
+    });
   });
 
   describe('Constructor and Initialization', () => {

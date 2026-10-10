@@ -1,4 +1,5 @@
 import { KubernetesClient } from '../kubernetes/KubernetesClient.js';
+import type { ReadCoverage } from '../kubernetes/diagnostics/ReadCoverage.js';
 import { ParsedManifestResource, parseManifestResources } from './HelmDataParser.js';
 
 export interface HelmManifestResourceRef extends ParsedManifestResource {
@@ -523,6 +524,7 @@ export async function getHelmResourceEvents(
   client: KubernetesClient,
   resources: HelmLiveResource[],
   eventLimit = 50,
+  coverage?: ReadCoverage,
 ): Promise<HelmEventSummary[]> {
   const refs = new Set(
     resources.map((resource) => {
@@ -536,10 +538,21 @@ export async function getHelmResourceEvents(
   const events: HelmEventSummary[] = [];
 
   for (const namespace of namespaces) {
-    const response = await client.core.listNamespacedEvent({
-      namespace,
-      limit: Math.max(eventLimit * 4, 100),
-    });
+    let response;
+    try {
+      response = await client.core.listNamespacedEvent({
+        namespace,
+        limit: Math.max(eventLimit * 4, 100),
+      });
+    } catch (error) {
+      if (!coverage) throw error;
+      coverage.recordError(error, 'core.listNamespacedEvent', {
+        kind: 'Event',
+        name: '*',
+        namespace,
+      });
+      continue;
+    }
     for (const event of (response as any).items || []) {
       const involved = event.involvedObject || {};
       const key = `${involved.namespace || namespace}/${involved.kind}/${involved.name}`;
@@ -562,6 +575,8 @@ export async function getHelmResourceEvents(
     }
   }
 
+  if (events.length > eventLimit)
+    coverage?.truncate('Helm resource events were truncated by eventLimit.');
   return events
     .sort((a, b) => {
       const left = new Date(String(a.timestamp || 0)).getTime();

@@ -309,4 +309,40 @@ metadata:
     expect(compact.resources).toBeUndefined();
     expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(expanded).length / 2);
   });
+
+  it('returns partial diagnostics when event collection is forbidden', async () => {
+    mockRelease('apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: demo\n');
+    (client.apps.readNamespacedDeployment as jest.Mock).mockResolvedValue({
+      metadata: { name: 'demo', namespace: 'default' },
+      spec: { replicas: 1 },
+      status: { replicas: 1, readyReplicas: 1 },
+    });
+    (client.core.listNamespacedEvent as jest.Mock).mockRejectedValue({ statusCode: 403 });
+    const result = await tool.execute({ releaseName: 'demo', includeHistory: false }, client);
+    expect(result.health.overall).toBe('unknown');
+    expect(result.diagnosis.overall).toBe('unknown');
+    expect(result.coverage).toMatchObject({
+      complete: false,
+      errors: [expect.objectContaining({ reason: 'forbidden' })],
+    });
+    expect(result.coverage.skippedReads).toContain(
+      'Helm history collection disabled by includeHistory=false.',
+    );
+  });
+
+  it('reports unsupported resources and capped history as collection gaps', async () => {
+    mockRelease('apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: demo\n');
+    getReleaseHistoryMock.mockResolvedValue([{ revision: 2 }, { revision: 1 }]);
+    const result = await tool.execute(
+      { releaseName: 'demo', includeEvents: false, historyLimit: 1 },
+      client,
+    );
+    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.truncations).toEqual(
+      expect.arrayContaining([
+        'Unsupported Helm resource: Widget/demo.',
+        'Helm revision history was truncated by historyLimit.',
+      ]),
+    );
+  });
 });

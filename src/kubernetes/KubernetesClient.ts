@@ -478,7 +478,7 @@ export class KubernetesClient {
 
     try {
       // Fast path: metrics.k8s.io via CustomObjects API (avoids manual HTTP plumbing)
-      if (path.includes('metrics.k8s.io')) {
+      if (path.includes('metrics.k8s.io') && !path.includes('?')) {
         const group = 'metrics.k8s.io';
         const version = 'v1beta1';
 
@@ -558,7 +558,11 @@ export class KubernetesClient {
               this.logger?.error(
                 `Raw request to ${fullUrl} failed: ${status} ${res.statusMessage}. Body: ${raw?.slice(0, 1024)}`,
               );
-              reject(new Error(`HTTP ${status} ${res.statusMessage}`));
+              reject(
+                Object.assign(new Error(`HTTP ${status} ${res.statusMessage}`), {
+                  statusCode: status,
+                }),
+              );
             }
           });
         });
