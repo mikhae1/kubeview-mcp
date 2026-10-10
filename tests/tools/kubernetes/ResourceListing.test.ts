@@ -23,7 +23,11 @@ describe('paged Kubernetes resource discovery', () => {
   let client: KubernetesClient;
   beforeEach(() => {
     getRaw = jest.fn();
-    client = { getRaw, getCurrentNamespace: () => 'payments' } as unknown as KubernetesClient;
+    client = {
+      config: {},
+      getRaw,
+      getCurrentNamespace: () => 'payments',
+    } as unknown as KubernetesClient;
   });
 
   it('walks two pages with opaque tokens, selectors and stable list metadata', async () => {
@@ -80,6 +84,63 @@ describe('paged Kubernetes resource discovery', () => {
     const result = await new KubeListTool().execute({ resourceType: 'pod', limit: 5 }, client);
     expect(result.items[0].spec).toBeDefined();
     expect(result.view).toBe('full');
+  });
+
+  it.each(['kube_list', 'kube_get'])('sanitizes full ConfigMap pages in %s', async (name) => {
+    const configMap = {
+      metadata: { name: 'config', namespace: 'payments' },
+      data: { password: 'private-password', greeting: 'hello' },
+      binaryData: { token: Buffer.from('private-token').toString('base64') },
+    };
+    getRaw.mockImplementation(async (path: string) =>
+      path === '/api/v1'
+        ? { resources: [{ name: 'configmaps', kind: 'ConfigMap', namespaced: true }] }
+        : { items: [configMap] },
+    );
+    const tool = name === 'kube_list' ? new KubeListTool() : new GetResourceTool();
+    const result = await tool.execute(
+      { resourceType: 'configmap', namespace: 'payments', limit: 1 },
+      client,
+    );
+    expect(result.items[0].data).toEqual({ password: '*** FILTERED ***', greeting: 'hello' });
+    expect(Buffer.from(result.items[0].binaryData.token, 'base64').toString()).toBe(
+      '*** FILTERED ***',
+    );
+    expect(configMap.data.password).toBe('private-password');
+  });
+
+  it('honors ConfigMap skipSanitize unless global masking is enabled', async () => {
+    const previous = process.env.MCP_HIDE_SENSITIVE;
+    getRaw.mockImplementation(async (path: string) =>
+      path === '/api/v1'
+        ? { resources: [{ name: 'configmaps', kind: 'ConfigMap', namespaced: true }] }
+        : { items: [{ metadata: { name: 'config' }, data: { password: 'private-password' } }] },
+    );
+    const params = { resourceType: 'configmap', view: 'full', skipSanitize: true };
+    try {
+      process.env.MCP_HIDE_SENSITIVE = 'false';
+      const unmasked = await new GetResourceTool().execute(params, client);
+      expect(unmasked.items[0].data.password).toBe('private-password');
+      process.env.MCP_HIDE_SENSITIVE = 'true';
+      const masked = await new GetResourceTool().execute(params, client);
+      expect(masked.items[0].data.password).toBe('*** FILTERED ***');
+    } finally {
+      if (previous === undefined) delete process.env.MCP_HIDE_SENSITIVE;
+      else process.env.MCP_HIDE_SENSITIVE = previous;
+    }
+  });
+
+  it('sanitizes a ConfigMap containing only binaryData', async () => {
+    const binaryData = { password: Buffer.from('private-password').toString('base64') };
+    getRaw.mockResolvedValue({ items: [{ metadata: { name: 'config' }, binaryData }] });
+    const result = await new KubeListTool().execute(
+      { resourceType: 'configmap', limit: 1 },
+      client,
+    );
+    expect(Buffer.from(result.items[0].binaryData.password, 'base64').toString()).toBe(
+      '*** FILTERED ***',
+    );
+    expect(binaryData.password).toBe(Buffer.from('private-password').toString('base64'));
   });
 
   it('never returns Secret data in either paged view', async () => {

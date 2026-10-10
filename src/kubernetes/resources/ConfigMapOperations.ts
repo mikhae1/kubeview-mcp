@@ -93,7 +93,7 @@ export class ConfigMapOperations extends BaseResourceOperations<k8s.V1ConfigMap>
    * @returns A new ConfigMap with sensitive data replaced by "*** FILTERED ***"
    */
   sanitizeConfigMapData(configMap: k8s.V1ConfigMap): k8s.V1ConfigMap {
-    if (!configMap.data) {
+    if (!configMap.data && !configMap.binaryData) {
       return configMap;
     }
 
@@ -101,7 +101,7 @@ export class ConfigMapOperations extends BaseResourceOperations<k8s.V1ConfigMap>
     const sanitized: k8s.V1ConfigMap = JSON.parse(JSON.stringify(configMap));
 
     // Sanitize each data value
-    for (const [key, value] of Object.entries(sanitized.data!)) {
+    for (const [key, value] of Object.entries(sanitized.data ?? {})) {
       if (typeof value === 'string') {
         sanitized.data![key] = this.sanitizeKeyValue(key, value);
       }

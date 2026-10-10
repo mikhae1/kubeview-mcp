@@ -94,7 +94,7 @@ export class KubeMetricsTool implements BaseTool {
     if (params?.fetchPodSpecs === false)
       tracker.skip('Pod spec enrichment disabled by fetchPodSpecs=false.');
     if (!params?.prometheusQueries?.length) tracker.skip('Prometheus queries were not requested.');
-    const result = await this.executeMetrics(params, tracker.client(client));
+    const result = await this.executeMetrics(params, tracker.client(client), tracker);
     if (result.error)
       tracker.recordError(new Error(String(result.error)), 'collect metrics', {
         kind: 'Metrics',
@@ -104,7 +104,11 @@ export class KubeMetricsTool implements BaseTool {
     return { ...result, coverage: tracker.coverage };
   }
 
-  private async executeMetrics(params: any, client: KubernetesClient): Promise<any> {
+  private async executeMetrics(
+    params: any,
+    client: KubernetesClient,
+    tracker: ReadCoverage,
+  ): Promise<any> {
     const {
       scope = 'all',
       namespace,
@@ -130,7 +134,7 @@ export class KubeMetricsTool implements BaseTool {
       ? (params.prometheusQueries as string[])
       : [];
 
-    const metrics = new MetricOperations(client);
+    const metrics = new MetricOperations(client, undefined, tracker);
 
     // Fast path: specific pod
     if (scope !== 'nodes' && podName && namespace) {

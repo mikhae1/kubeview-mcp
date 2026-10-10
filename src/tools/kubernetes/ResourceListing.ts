@@ -1,4 +1,5 @@
 import type { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
+import { ConfigMapOperations } from '../../kubernetes/resources/ConfigMapOperations.js';
 import { maskObjectDeep, isSensitiveMaskEnabled } from '../../utils/SensitiveData.js';
 
 export interface ApiResource {
@@ -149,9 +150,21 @@ export async function listResourcePage(
   const page = await client.getRaw<any>(`${base}${namespace}/${desc.plural}?${query}`);
   if (!Array.isArray(page?.items)) throw new Error('Kubernetes API did not return a resource list');
   const continuation = page.metadata?.continue ?? page.metadata?._continue ?? '';
+  const configMaps =
+    desc.kind === 'ConfigMap' &&
+    params.view !== 'summary' &&
+    (!params.skipSanitize || isSensitiveMaskEnabled())
+      ? new ConfigMapOperations(client)
+      : undefined;
   const items = page.items
     .filter(filter)
-    .map((item: any) => safeResource(item, desc, params.view === 'summary'));
+    .map((item: any) =>
+      safeResource(
+        configMaps ? configMaps.sanitizeConfigMapData(item) : item,
+        desc,
+        params.view === 'summary',
+      ),
+    );
   return {
     operation: 'list',
     resourceType: `${desc.group || 'core'}/${desc.version}/${desc.plural}`,

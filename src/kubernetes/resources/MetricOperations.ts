@@ -1,4 +1,5 @@
 import { KubernetesClient } from '../KubernetesClient.js';
+import type { ReadCoverage } from '../diagnostics/ReadCoverage.js';
 import { V1ServicePort, V1ServiceList, V1PodList, V1Pod, V1Node } from '@kubernetes/client-node';
 import * as http from 'http'; // Import http module
 import * as https from 'https'; // Import https module
@@ -134,7 +135,11 @@ export class MetricOperations {
   private static readonly METRICS_API_VERSION = 'v1beta1';
   private discoveredPrometheusTargets: PrometheusTarget[] = [];
 
-  constructor(k8sClient: KubernetesClient, logger?: Logger) {
+  constructor(
+    k8sClient: KubernetesClient,
+    logger?: Logger,
+    private readonly coverage?: ReadCoverage,
+  ) {
     this.k8sClient = k8sClient;
     this.logger = logger;
     this.logger?.debug?.('MetricOperations initialized');
@@ -593,6 +598,12 @@ export class MetricOperations {
   ): Promise<any | null> {
     const rawQueryUrl = `${target.url.replace(/\/$/, '')}/api/v1/query?query=${encodeURIComponent(promqlQuery)}`;
     this.logger?.debug?.(`Querying Prometheus target: ${rawQueryUrl}`);
+    const recordError = (error: unknown) =>
+      this.coverage?.recordError(error, 'query Prometheus', {
+        kind: 'Service',
+        name: target.serviceName,
+        namespace: target.namespace,
+      });
 
     return new Promise((resolve, _reject) => {
       const parsedUrl = new URL(rawQueryUrl);
@@ -618,11 +629,17 @@ export class MetricOperations {
           if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
             try {
               const parsedData = JSON.parse(rawData);
+              if (parsedData?.status === 'error') {
+                recordError(new Error('Prometheus query failed'));
+                resolve(null);
+                return;
+              }
               this.logger?.debug?.(
                 `Successfully queried Prometheus target ${target.url} for query: ${promqlQuery}`,
               );
               resolve(parsedData);
             } catch (parseError: any) {
+              recordError(parseError);
               this.logger?.error(
                 `Error parsing JSON response from ${target.url}: ${parseError.message}`,
                 parseError,
@@ -630,6 +647,11 @@ export class MetricOperations {
               resolve(null); // Or reject, depending on desired error handling for parsing issues
             }
           } else {
+            recordError(
+              Object.assign(new Error('Prometheus HTTP request failed'), {
+                statusCode: res.statusCode,
+              }),
+            );
             this.logger?.error(
               `Error querying Prometheus target ${target.url}: ${res.statusCode} ${res.statusMessage}`,
             );
@@ -640,6 +662,7 @@ export class MetricOperations {
       });
 
       req.on('error', (error: any) => {
+        recordError(error);
         this.logger?.error(
           `Exception querying Prometheus target ${target.url}: ${error.message}`,
           error,
@@ -662,6 +685,15 @@ export class MetricOperations {
       this.logger?.debug?.('No Prometheus targets discovered. Attempting discovery now.');
       await this.discoverPrometheusTargets(); // Discover if not already done
       if (this.discoveredPrometheusTargets.length === 0) {
+        this.coverage?.recordError(
+          new Error('No Prometheus targets found'),
+          'discover Prometheus',
+          {
+            kind: 'Service',
+            name: '*',
+            namespace: '*',
+          },
+        );
         this.logger?.warn(
           'Still no Prometheus targets found after discovery. Cannot query metrics.',
         );
