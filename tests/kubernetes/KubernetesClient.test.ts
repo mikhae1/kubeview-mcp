@@ -312,6 +312,139 @@ describe('KubernetesClient', () => {
     });
   });
 
+  describe('Multiple contexts', () => {
+    afterEach(() => {
+      delete process.env.KUBECONFIG;
+      delete process.env.MCP_KUBE_CONTEXTS;
+    });
+
+    it('lists and resolves contexts without initializing API clients when no context is active', () => {
+      mockKubeConfig.getCurrentContext.mockReturnValue('');
+      mockKubeConfig.makeApiClient.mockImplementation(() => {
+        throw new Error('No active cluster!');
+      });
+
+      const client = new KubernetesClient();
+
+      expect(client.describeContexts().contexts.map((context) => context.name)).toEqual([
+        'default',
+        'test',
+      ]);
+      expect(client.resolveContext('test')).toBe('test');
+      expect(() => client.resolveContext()).toThrow('No Kubernetes context selected');
+      expect(mockKubeConfig.makeApiClient).not.toHaveBeenCalled();
+    });
+
+    it('initializes API clients once on first use', async () => {
+      const client = new KubernetesClient();
+      expect(mockKubeConfig.makeApiClient).not.toHaveBeenCalled();
+
+      await expect(client.testConnection()).resolves.toBe(true);
+      const apiClientCount = mockKubeConfig.makeApiClient.mock.calls.length;
+      expect(apiClientCount).toBeGreaterThan(0);
+
+      expect(client.core).toBe(mockCoreV1Api);
+      expect(client.apps).toBe(mockCoreV1Api);
+      expect(mockKubeConfig.makeApiClient).toHaveBeenCalledTimes(apiClientCount);
+    });
+
+    it('merges every KUBECONFIG file and keeps the first definition of a name', () => {
+      const first: any = {
+        ...mockKubeConfig,
+        clusters: [{ name: 'shared', server: 'https://first' }],
+        users: [{ name: 'shared-user' }],
+        contexts: [{ name: 'dev', cluster: 'shared', user: 'shared-user' }],
+        getClusters: jest.fn(() => first.clusters),
+        getUsers: jest.fn(() => first.users),
+        getContexts: jest.fn(() => first.contexts),
+        getCurrentContext: jest.fn(() => 'dev'),
+        addCluster: jest.fn((cluster) => first.clusters.push(cluster)),
+        addUser: jest.fn((user) => first.users.push(user)),
+        addContext: jest.fn((context) => first.contexts.push(context)),
+      };
+      const second = {
+        loadFromFile: jest.fn(),
+        getClusters: () => [
+          { name: 'shared', server: 'https://second' },
+          { name: 'staging', server: 'https://staging' },
+        ],
+        getUsers: () => [{ name: 'staging-user' }],
+        getContexts: () => [{ name: 'staging', cluster: 'staging', user: 'staging-user' }],
+        getCurrentContext: () => 'staging',
+      };
+      (k8s.KubeConfig as any)
+        .mockImplementationOnce(() => first)
+        .mockImplementationOnce(() => second);
+      process.env.KUBECONFIG = ['/a/config', '/b/config'].join(':');
+
+      const client = new KubernetesClient();
+
+      expect(first.loadFromFile).toHaveBeenCalledWith('/a/config');
+      expect(second.loadFromFile).toHaveBeenCalledWith('/b/config');
+      expect(first.clusters.map((cluster: { server: string }) => cluster.server)).toEqual([
+        'https://first',
+        'https://staging',
+      ]);
+      expect(client.getContexts()).toEqual(['dev', 'staging']);
+      expect(first.setCurrentContext).not.toHaveBeenCalled();
+    });
+
+    it('keeps a pinned context when refresh reloads kubeconfig', async () => {
+      const client = new KubernetesClient({ kubeConfigPath: '/test/config', context: 'test' });
+      mockKubeConfig.setCurrentContext.mockClear();
+
+      await client.refreshCurrentContext();
+
+      expect(mockKubeConfig.loadFromFile).toHaveBeenLastCalledWith('/test/config');
+      expect(mockKubeConfig.setCurrentContext).toHaveBeenCalledWith('test');
+    });
+
+    it('pins an MCP_KUBE_CONTEXTS alias to its target context', () => {
+      process.env.MCP_KUBE_CONTEXTS = 'stg=test,default';
+      new KubernetesClient({ context: 'stg' });
+      expect(mockKubeConfig.setCurrentContext).toHaveBeenCalledWith('test');
+    });
+
+    it('resolves requested contexts against kubeconfig and the allowlist', () => {
+      process.env.MCP_KUBE_CONTEXTS = 'stg=test';
+      const client = new KubernetesClient();
+
+      expect(client.resolveContext('stg')).toBe('test');
+      expect(() => client.resolveContext()).toThrow('not allowed by MCP_KUBE_CONTEXTS');
+      expect(() => client.resolveContext('missing')).toThrow('was not found in kubeconfig');
+    });
+
+    it('rejects a different context for non-kubeconfig authentication', () => {
+      const client = new KubernetesClient({ inCluster: true });
+      expect(client.resolveContext()).toBe('default');
+      expect(() => client.resolveContext('test')).toThrow('requires kubeconfig authentication');
+    });
+
+    it('describes allowed contexts with aliases and the default', () => {
+      process.env.MCP_KUBE_CONTEXTS = 'default,stg=test';
+      const client = new KubernetesClient();
+      expect(client.describeContexts()).toEqual({
+        defaultContext: 'default',
+        contexts: [
+          {
+            name: 'default',
+            aliases: [],
+            cluster: 'default-cluster',
+            namespace: 'default',
+            isDefault: true,
+          },
+          {
+            name: 'test',
+            aliases: ['stg'],
+            cluster: 'test-cluster',
+            namespace: 'default',
+            isDefault: false,
+          },
+        ],
+      });
+    });
+  });
+
   describe('Cluster Information', () => {
     it('should get current cluster information', () => {
       const client = new KubernetesClient();

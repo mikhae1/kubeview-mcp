@@ -40,6 +40,7 @@ describe('SensitiveToolApprovalGuard', () => {
     if (!isInputRequiredResult(first)) throw new Error('expected input_required result');
     const approvalRequest = first.inputRequests?.approval;
     expect(approvalRequest).toMatchObject({ method: 'elicitation/create' });
+    expect(JSON.stringify(approvalRequest)).toContain('Context: server default');
     expect(JSON.stringify(approvalRequest)).toContain('Namespace: ops');
     expect(JSON.stringify(approvalRequest)).toContain('Pod: api-0');
     expect(JSON.stringify(approvalRequest)).toContain('[\\"/bin/id\\"]');

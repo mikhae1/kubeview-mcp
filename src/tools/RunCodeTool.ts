@@ -24,6 +24,11 @@ const MAX_CAPTURED_OUTPUT_CHARS = 64 * 1024;
 const runCodeInputSchema = z.object({
   code: z.string().describe('TypeScript code to execute via the sandboxed runtime'),
   input: z.string().optional().describe('Optional stdin payload for your script'),
+  context: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Default Kubernetes context for every tool call in the script'),
 });
 
 type RunCodeInput = z.infer<typeof runCodeInputSchema>;
@@ -47,6 +52,15 @@ interface ToolMetadata {
 }
 
 type ToolExecutor = (toolName: string, args: unknown) => Promise<unknown>;
+
+function acceptsContext(schema: NormalizedSchema | undefined): boolean {
+  const candidate = schema as any;
+  if (!candidate) return false;
+  if (candidate.kind === 'object') {
+    return candidate.properties.some((property: any) => property.name === 'context');
+  }
+  return Boolean(candidate.properties && 'context' in candidate.properties);
+}
 
 /**
  * Exposes a single `run_code` tool for code-mode MCP servers.
@@ -116,6 +130,12 @@ export class RunCodeTool {
             type: 'string',
             description: 'Optional input payload available to the script.',
           },
+          context: {
+            type: 'string',
+            minLength: 1,
+            description:
+              'Default Kubernetes context name or alias for every tool call in the script. Per-call `context` arguments and tools.withContext() take precedence.',
+          },
         },
         required: ['code'],
         additionalProperties: false,
@@ -154,7 +174,7 @@ export class RunCodeTool {
 
     const context = vm.createContext({
       console: this.createConsoleCapture(stdout, stderr),
-      tools: this.createToolsNamespace(toolMetadata),
+      tools: this.createToolsNamespace(toolMetadata, params.context),
       input: params.input,
     });
 
@@ -266,7 +286,7 @@ ${code}
   }
 
   private buildDescription(): string {
-    return `Execute bounded TypeScript with top-level await against progressively discovered Kubernetes capabilities. Use tools.list(), tools.search(), tools.help(), and typed namespaces; inspect tools.disabled() for policy denials. Return a value from the script. Full documentation and types are available through the code-mode prompt and file:///sys/global.d.ts.`;
+    return `Execute bounded TypeScript with top-level await against progressively discovered Kubernetes capabilities. Use tools.list(), tools.search(), tools.help(), and typed namespaces; inspect tools.disabled() for policy denials. Target other clusters with the \`context\` argument, tools.withContext(name), or a per-call \`context\`; tools.kubernetes.contexts() lists them. Return a value from the script. Full documentation and types are available through the code-mode prompt and file:///sys/global.d.ts.`;
   }
 
   /**
@@ -296,6 +316,22 @@ ${code}
     - Prefer pure, deterministic code: collect data via \`tools.*\` calls, transform it, and \`return\` the final value.
     - Avoid any destructive operations (create/update/delete).
     - Do not use \`kubectl\` or other CLI tools directly.
+
+
+    ## Multiple clusters (kube contexts)
+
+    Calls use the server's default context unless told otherwise. Precedence: a per-call \`context\` argument,
+    then \`tools.withContext(name)\`, then the \`run_code\` \`context\` argument, then the server default.
+
+    \`\`\`typescript
+    const { contexts } = await tools.kubernetes.contexts();
+    const staging = tools.withContext('staging');
+    const [stagingPods, prodPods] = await Promise.all([
+      staging.kubernetes.list({ namespace: 'api' }),
+      tools.kubernetes.list({ namespace: 'api', context: 'prod' }),
+    ]);
+    return { contexts: contexts.map((c) => c.name), staging: stagingPods.items?.length, prod: prodPods.items?.length };
+    \`\`\`
 
 
     ## Output format (server wrapper)
@@ -399,7 +435,7 @@ return await tools.helm.get({
     );
   }
 
-  private createToolsNamespace(tools: ToolMetadata[]) {
+  private createToolsNamespace(tools: ToolMetadata[], defaultContext?: string): any {
     const namespaces: Record<string, Record<string, (args: any) => Promise<any>>> = {
       kubernetes: {},
       helm: {},
@@ -408,12 +444,23 @@ return await tools.helm.get({
       other: {},
     };
 
+    const contextAware = new Set(
+      tools.filter((tool) => acceptsContext(tool.inputSchema)).map((tool) => tool.qualifiedName),
+    );
+    const invoke = (qualifiedName: string, args?: Record<string, unknown>) =>
+      this.invokeTool(
+        qualifiedName,
+        defaultContext && contextAware.has(qualifiedName) && args?.context === undefined
+          ? { ...args, context: defaultContext }
+          : args,
+      );
+
     for (const tool of tools) {
       const { namespace, methodName } = getToolNamespace(tool.name);
       if (!namespaces[namespace]) {
         namespaces[namespace] = {};
       }
-      namespaces[namespace][methodName] = (args: any) => this.invokeTool(tool.qualifiedName, args);
+      namespaces[namespace][methodName] = (args: any) => invoke(tool.qualifiedName, args);
     }
 
     const list = (server?: string) => {
@@ -448,10 +495,16 @@ return await tools.helm.get({
     };
 
     const call = (qualifiedName: string, args?: Record<string, unknown>) =>
-      this.invokeTool(qualifiedName, args);
+      invoke(qualifiedName, args);
 
     const servers = () => Array.from(new Set(tools.map((t) => t.server)));
     const disabled = () => this.disabledToolInfo.map((detail) => ({ ...detail }));
+    const withContext = (context: string) => {
+      if (typeof context !== 'string' || !context.trim()) {
+        throw new Error('tools.withContext() requires a context name or alias');
+      }
+      return this.createToolsNamespace(tools, context.trim());
+    };
 
     return {
       kubernetes: namespaces.kubernetes,
@@ -465,6 +518,7 @@ return await tools.helm.get({
       call,
       servers,
       disabled,
+      withContext,
     };
   }
 
@@ -661,7 +715,7 @@ return await tools.helm.get({
     const namespaceDefs = Object.entries(namespaces)
       .map(([ns, methods]) => {
         const body = methods.length ? methods.join('\n') : '    // No tools registered';
-        return `  export const ${ns}: {\n${body}\n  };`;
+        return `    ${ns}: {\n${body}\n    };`;
       })
       .join('\n');
 
@@ -703,7 +757,7 @@ declare global {
     configurable: boolean;
   }
 
-  const tools: {
+  interface ToolsApi {
 ${namespaceDefs}
     list(server?: string): ToolSummary[];
     search(query: string, limit?: number): ToolSummary[];
@@ -711,7 +765,11 @@ ${namespaceDefs}
     call<T = unknown>(qualifiedName: string, args?: Record<string, any>): Promise<T>;
     servers(): string[];
     disabled(): DisabledToolSummary[];
-  };
+    /** Same API with \`context\` defaulted for every context-aware call. */
+    withContext(context: string): ToolsApi;
+  }
+
+  const tools: ToolsApi;
 
   const input: string | undefined;
 }

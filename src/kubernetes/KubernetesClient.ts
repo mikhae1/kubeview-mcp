@@ -1,9 +1,17 @@
 import * as k8s from '@kubernetes/client-node';
 import { Logger } from 'winston';
-import { join } from 'path';
+import { delimiter, join } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { ResourceOperations } from './ResourceOperations.js';
+import {
+  KubeContextError,
+  listContexts,
+  parseContextPolicy,
+  resolveAlias,
+  resolveContextName,
+  type KubeContextListing,
+} from './KubeContexts.js';
 import type { ApiType, Configuration } from '@kubernetes/client-node';
 import { URL } from 'url';
 import * as http from 'http';
@@ -19,7 +27,7 @@ export interface KubernetesClientConfig {
   kubeConfigPath?: string;
 
   /**
-   * Specific context to use from kubeconfig. If not specified, uses current context
+   * Context name or MCP_KUBE_CONTEXTS alias to pin. If not specified, follows the kubeconfig current-context
    */
   context?: string;
 
@@ -84,8 +92,6 @@ export class KubernetesClient {
     this.authMethod = this.detectAuthMethod();
     this.initializeClient();
 
-    this.initializeApiClients();
-
     this._resources = new ResourceOperations(this);
   }
 
@@ -136,19 +142,45 @@ export class KubernetesClient {
    * Initialize using kubeconfig file
    */
   private initializeKubeConfig(): void {
-    const kubeConfigPath = this.getKubeConfigPath();
+    const kubeConfigPaths = this.getKubeConfigPaths();
 
-    if (!existsSync(kubeConfigPath)) {
-      throw new Error(`Kubeconfig file not found at: ${kubeConfigPath}`);
+    if (!existsSync(kubeConfigPaths[0])) {
+      throw new Error(`Kubeconfig file not found at: ${kubeConfigPaths[0]}`);
     }
 
-    this.kc.loadFromFile(kubeConfigPath);
+    this.loadKubeConfigFiles(kubeConfigPaths);
+    this.applyPinnedContext();
 
+    this.logger?.debug(`Loaded kubeconfig from: ${kubeConfigPaths.join(delimiter)}`);
+  }
+
+  /** Load kubeconfig files with kubectl merge semantics: the first definition of a name wins. */
+  private loadKubeConfigFiles(paths: string[]): void {
+    this.kc.loadFromFile(paths[0]);
+    for (const path of paths.slice(1)) {
+      const other = new k8s.KubeConfig();
+      other.loadFromFile(path);
+      const has = (items: Array<{ name: string }>, name: string) =>
+        items.some((item) => item.name === name);
+      for (const cluster of other.getClusters()) {
+        if (!has(this.kc.getClusters(), cluster.name)) this.kc.addCluster(cluster);
+      }
+      for (const user of other.getUsers()) {
+        if (!has(this.kc.getUsers(), user.name)) this.kc.addUser(user);
+      }
+      for (const context of other.getContexts()) {
+        if (!has(this.kc.getContexts(), context.name)) this.kc.addContext(context);
+      }
+      if (!this.kc.getCurrentContext() && other.getCurrentContext()) {
+        this.kc.setCurrentContext(other.getCurrentContext());
+      }
+    }
+  }
+
+  private applyPinnedContext(): void {
     if (this.config.context) {
-      this.kc.setCurrentContext(this.config.context);
+      this.kc.setCurrentContext(resolveAlias(this.config.context));
     }
-
-    this.logger?.debug(`Loaded kubeconfig from: ${kubeConfigPath}`);
   }
 
   /**
@@ -195,27 +227,20 @@ export class KubernetesClient {
   }
 
   /**
-   * Get the path to the kubeconfig file
+   * Get the kubeconfig files to load, in merge order
    */
-  private getKubeConfigPath(): string {
+  private getKubeConfigPaths(): string[] {
     if (this.config.kubeConfigPath) {
-      return this.config.kubeConfigPath;
+      return [this.config.kubeConfigPath];
     }
 
-    // Check KUBECONFIG environment variable
     const kubeConfigEnv = process.env.KUBECONFIG;
     if (kubeConfigEnv) {
-      // KUBECONFIG can contain multiple paths separated by :
-      const paths = kubeConfigEnv.split(':');
-      for (const path of paths) {
-        if (existsSync(path)) {
-          return path;
-        }
-      }
+      const paths = kubeConfigEnv.split(delimiter).filter((path) => path && existsSync(path));
+      if (paths.length > 0) return paths;
     }
 
-    // Default location
-    return join(homedir(), '.kube', 'config');
+    return [join(homedir(), '.kube', 'config')];
   }
 
   /**
@@ -278,8 +303,48 @@ export class KubernetesClient {
   }
 
   /**
-   * Refresh the current context by reloading the kubeconfig file
-   * This ensures we always use the latest context when executing operations
+   * Resolve a requested context name or alias against this kubeconfig and MCP_KUBE_CONTEXTS.
+   * Without a request, resolves the default: MCP_KUBE_CONTEXT, then the kubeconfig current-context.
+   */
+  public resolveContext(requested?: string): string {
+    const current = this.kc.getCurrentContext();
+    if (this.authMethod !== AuthMethod.KUBECONFIG) {
+      if (requested && requested !== current) {
+        throw new KubeContextError(
+          `Kubernetes context selection requires kubeconfig authentication (active: ${this.authMethod})`,
+        );
+      }
+      return current;
+    }
+    const policy = parseContextPolicy();
+    return resolveContextName(requested, {
+      available: this.getContexts(),
+      defaultContext: current,
+      pinnedContext: this.config.context ? resolveAlias(this.config.context, policy) : undefined,
+      policy,
+    });
+  }
+
+  /** Describe the contexts that tools may target, with aliases and the default. */
+  public describeContexts(): KubeContextListing {
+    const policy = parseContextPolicy();
+    const current = this.kc.getCurrentContext();
+    if (this.authMethod !== AuthMethod.KUBECONFIG) {
+      return listContexts(this.kc.getContexts(), {
+        defaultContext: current,
+        pinnedContext: current,
+      });
+    }
+    return listContexts(this.kc.getContexts(), {
+      defaultContext: current,
+      pinnedContext: this.config.context ? resolveAlias(this.config.context, policy) : undefined,
+      policy,
+    });
+  }
+
+  /**
+   * Refresh the current context by reloading the kubeconfig file.
+   * A pinned context (config.context) is kept; otherwise the latest current-context is followed.
    */
   public async refreshCurrentContext(): Promise<void> {
     // Only refresh for kubeconfig-based authentication
@@ -289,18 +354,18 @@ export class KubernetesClient {
     }
 
     try {
-      const kubeConfigPath = this.getKubeConfigPath();
+      const kubeConfigPaths = this.getKubeConfigPaths();
 
-      if (!existsSync(kubeConfigPath)) {
-        this.logger?.warn(`Kubeconfig file not found at: ${kubeConfigPath} during refresh`);
+      if (!existsSync(kubeConfigPaths[0])) {
+        this.logger?.warn(`Kubeconfig file not found at: ${kubeConfigPaths[0]} during refresh`);
         return;
       }
 
       // Store the old context to detect changes
       const oldContext = this.kc.getCurrentContext();
 
-      // Reload the kubeconfig file to get the latest context
-      this.kc.loadFromFile(kubeConfigPath);
+      this.loadKubeConfigFiles(kubeConfigPaths);
+      this.applyPinnedContext();
 
       const newContext = this.kc.getCurrentContext();
 
@@ -350,7 +415,7 @@ export class KubernetesClient {
    */
   public async testConnection(): Promise<boolean> {
     try {
-      await this.coreV1Api.listNamespace();
+      await this.core.listNamespace();
       this.logger?.debug('Successfully connected to Kubernetes API server');
       return true;
     } catch (error) {
@@ -403,22 +468,27 @@ export class KubernetesClient {
 
   // Getters for API clients
   public get core(): k8s.CoreV1Api {
+    if (!this.coreV1Api) this.initializeApiClients();
     return this.coreV1Api;
   }
 
   public get apps(): k8s.AppsV1Api {
+    if (!this.appsV1Api) this.initializeApiClients();
     return this.appsV1Api;
   }
 
   public get batch(): k8s.BatchV1Api {
+    if (!this.batchV1Api) this.initializeApiClients();
     return this.batchV1Api;
   }
 
   public get networking(): k8s.NetworkingV1Api {
+    if (!this.networkingV1Api) this.initializeApiClients();
     return this.networkingV1Api;
   }
 
   public get storage(): k8s.StorageV1Api {
+    if (!this.storageV1Api) this.initializeApiClients();
     return this.storageV1Api;
   }
 
@@ -427,22 +497,27 @@ export class KubernetesClient {
   }
 
   public get autoscaling(): k8s.AutoscalingV2Api {
+    if (!this.autoscalingV2Api) this.initializeApiClients();
     return this.autoscalingV2Api;
   }
 
   public get policy(): k8s.PolicyV1Api {
+    if (!this.policyV1Api) this.initializeApiClients();
     return this.policyV1Api;
   }
 
   public get discovery(): k8s.DiscoveryV1Api {
+    if (!this.discoveryV1Api) this.initializeApiClients();
     return this.discoveryV1Api;
   }
 
   public get rbac(): k8s.RbacAuthorizationV1Api {
+    if (!this.rbacAuthorizationV1Api) this.initializeApiClients();
     return this.rbacAuthorizationV1Api;
   }
 
   public get authorization(): k8s.AuthorizationV1Api {
+    if (!this.authorizationV1Api) this.initializeApiClients();
     return this.authorizationV1Api;
   }
 

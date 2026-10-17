@@ -315,6 +315,7 @@ function buildApprovalMessage(toolName: GuardedToolName, params: unknown): strin
   if (toolName === POD_EXEC_TOOL_NAME) {
     return [
       'Approve execution of a command inside a Kubernetes pod?',
+      `Context: ${display(input.context, 'server default')}`,
       `Namespace: ${display(input.namespace, 'default')}`,
       `Pod: ${display(input.podName, '(missing)')}`,
       `Container: ${display(input.container, 'first container')}`,

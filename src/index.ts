@@ -114,16 +114,32 @@ async function configureCodeModeServer(server: MCPServer): Promise<void> {
   runCodeTool.setTools(internalServer.getTools());
 
   server.registerTool(runCodeTool.tool, (params) => runCodeTool.execute(params));
+  registerGuardedExecTool(server, internalServer);
+  registerCodeModeResources(server, runCodeTool);
+}
+
+/**
+ * Register approval-gated pod exec. The resolved context is pinned into the arguments before
+ * approval, so the prompt names the target cluster and the approval cannot be replayed elsewhere.
+ */
+function registerGuardedExecTool(server: MCPServer, internalServer: MCPServer): void {
   const execTool = internalServer
     .getTools()
     .find((candidate) => candidate.name === POD_EXEC_TOOL_NAME);
   if (!execTool) throw new Error(`Required tool '${POD_EXEC_TOOL_NAME}' was not registered`);
-  server.registerTool(withSensitiveToolAnnotations(execTool), (params, context) =>
-    sensitiveToolApprovalGuard.authorizeAndExecute(POD_EXEC_TOOL_NAME, params, context, () =>
-      internalServer.executeTool(POD_EXEC_TOOL_NAME, params),
-    ),
-  );
-  registerCodeModeResources(server, runCodeTool);
+  const kubernetesPlugin = internalServer.getPlugin('kubernetes-tools');
+  if (!(kubernetesPlugin instanceof KubernetesToolsPlugin)) {
+    throw new Error('Kubernetes tools plugin was not loaded');
+  }
+  server.registerTool(withSensitiveToolAnnotations(execTool), async (params, context) => {
+    const pinned = {
+      ...params,
+      context: kubernetesPlugin.resolveContextName(params?.context),
+    };
+    return sensitiveToolApprovalGuard.authorizeAndExecute(POD_EXEC_TOOL_NAME, pinned, context, () =>
+      internalServer.executeTool(POD_EXEC_TOOL_NAME, pinned),
+    );
+  });
 }
 
 function registerCodeModeResources(server: MCPServer, runCodeTool: RunCodeTool): void {
@@ -173,6 +189,7 @@ async function configureToolsModeServer(server: MCPServer): Promise<void> {
   registerReadTool('kube_list', 'List Kubernetes Resources');
   registerReadTool('kube_get', 'Get Kubernetes Resource');
   registerReadTool('kube_logs', 'Read Kubernetes Pod Logs');
+  registerReadTool('kube_contexts', 'List Kubernetes Contexts');
 
   const helmOperations = directDomainOperations.helm.filter((operation) =>
     internalServer.getTools().some((tool) => tool.name === operation.internalName),
@@ -184,15 +201,7 @@ async function configureToolsModeServer(server: MCPServer): Promise<void> {
     );
   }
 
-  const execTool = internalServer
-    .getTools()
-    .find((candidate) => candidate.name === POD_EXEC_TOOL_NAME);
-  if (!execTool) throw new Error(`Required tool '${POD_EXEC_TOOL_NAME}' was not registered`);
-  server.registerTool(withSensitiveToolAnnotations(execTool), (params, context) =>
-    sensitiveToolApprovalGuard.authorizeAndExecute(POD_EXEC_TOOL_NAME, params, context, () =>
-      internalServer.executeTool(POD_EXEC_TOOL_NAME, params),
-    ),
-  );
+  registerGuardedExecTool(server, internalServer);
 
   if (optional.argo) {
     const argo = createArgoTool({

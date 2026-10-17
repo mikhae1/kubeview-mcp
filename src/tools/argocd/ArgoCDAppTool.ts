@@ -1,6 +1,7 @@
 import { Tool } from '@modelcontextprotocol/server';
 import * as https from 'https';
 import { KubernetesClient } from '../../kubernetes/KubernetesClient.js';
+import { getActiveKubeContext } from '../../kubernetes/KubeContexts.js';
 import { PodOperations } from '../../kubernetes/resources/PodOperations.js';
 import { toMcpToolResult } from '../../utils/McpToolResult.js';
 import {
@@ -11,7 +12,7 @@ import {
 } from './BaseTool.js';
 
 function buildKubernetesClientFromEnv(): KubernetesClient {
-  const context = process.env.MCP_KUBE_CONTEXT;
+  const context = getActiveKubeContext() ?? process.env.MCP_KUBE_CONTEXT;
   const skipTlsEnv = process.env.MCP_K8S_SKIP_TLS_VERIFY;
   const skipTlsVerify = skipTlsEnv === 'true' || skipTlsEnv === '1';
 

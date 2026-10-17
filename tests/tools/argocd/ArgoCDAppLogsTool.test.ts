@@ -22,6 +22,7 @@ jest.mock('../../../src/plugins/KubernetesToolsPlugin.js', () => {
   return {
     KubernetesToolsPlugin: jest.fn().mockImplementation(() => ({
       createOrReuseClient: createOrReuseClientMock,
+      resolveContextName: jest.fn(() => 'test-context'),
     })),
     __k8sPluginMocks: { createOrReuseClientMock },
   };

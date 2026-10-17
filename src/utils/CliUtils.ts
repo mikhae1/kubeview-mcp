@@ -1,9 +1,26 @@
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
 import { existsSync } from 'fs';
+import { getActiveKubeContext } from '../kubernetes/KubeContexts.js';
 
 /**
  * Common CLI utilities for various tools (helm, argo, etc.)
  */
+
+const KUBE_CONTEXT_FLAGS: Record<string, string> = {
+  helm: '--kube-context',
+  argo: '--context',
+  argocd: '--kube-context',
+};
+
+/** Prepend the CLI's kube-context flag for the context resolved by the calling tool handler. */
+function withKubeContextFlag(toolName: string, args: string[]): string[] {
+  const flag = KUBE_CONTEXT_FLAGS[toolName];
+  const context = getActiveKubeContext();
+  if (!flag || !context || args.some((arg) => arg === flag || arg.startsWith(`${flag}=`))) {
+    return args;
+  }
+  return [flag, context, ...args];
+}
 
 /**
  * Gets common installation paths for a CLI tool based on the platform
@@ -87,6 +104,7 @@ export async function executeCliCommand(
   executablePath = toolName,
   timeoutEnvVar = `${toolName.toUpperCase()}_TIMEOUT`,
 ): Promise<any> {
+  args = withKubeContextFlag(toolName, args);
   const timeout = parseInt(process.env[`MCP_${timeoutEnvVar}`] || '30000', 10);
   const useShell = false; // Security-first approach: never use shell
   const overridePathEnvVar = `MCP_${toolName.toUpperCase()}_PATH`;

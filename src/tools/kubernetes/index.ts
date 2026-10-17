@@ -8,6 +8,7 @@ export { ExecTool } from './ExecTool.js';
 export { KubeNetTool } from './KubeNetTool.js';
 export { KubeLogTool } from './KubeLogTool.js';
 export { KubeDiagnoseTool } from './KubeDiagnoseTool.js';
+export { KubeContextsTool } from './KubeContextsTool.js';
 export type {
   DiagnoseInput,
   DiagnoseResult,

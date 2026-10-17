@@ -63,15 +63,16 @@ In Cursor, `/kubeview/code-mode` injects the typed API into context.
 
 ### Cluster
 
-| Variable                        | Description                                               | Default          |
-| ------------------------------- | --------------------------------------------------------- | ---------------- |
-| `KUBECONFIG`                    | Kubeconfig path                                           | `~/.kube/config` |
-| `MCP_KUBE_CONTEXT`              | Kubernetes context; defaults to the active context        | unset            |
-| `MCP_K8S_SKIP_TLS_VERIFY`       | Skip TLS verification for the Kubernetes API (`true`/`1`) | `false`          |
-| `MCP_TIMEOUT`                   | Default operation timeout in ms                           | plugin default   |
-| `MCP_HIDE_SENSITIVE`            | Mask sensitive data globally                              | `false`          |
-| `MCP_DISABLE_KUBERNETES_PLUGIN` | Disable the Kubernetes plugin (`true`/`1`)                | unset            |
-| `MCP_DISABLE_HELM_PLUGIN`       | Disable the Helm plugin (`true`/`1`)                      | unset            |
+| Variable                        | Description                                                                                  | Default          |
+| ------------------------------- | -------------------------------------------------------------------------------------------- | ---------------- |
+| `KUBECONFIG`                    | Kubeconfig path(s); multiple files are merged like kubectl                                   | `~/.kube/config` |
+| `MCP_KUBE_CONTEXT`              | Default context (name or alias); defaults to the active context                              | unset            |
+| `MCP_KUBE_CONTEXTS`             | Context allowlist and aliases, e.g. `dev,staging-*,prod=arn:…/prod` ([details](#multiple-clusters)) | all contexts     |
+| `MCP_K8S_SKIP_TLS_VERIFY`       | Skip TLS verification for the Kubernetes API (`true`/`1`)                                    | `false`          |
+| `MCP_TIMEOUT`                   | Default operation timeout in ms                                                              | plugin default   |
+| `MCP_HIDE_SENSITIVE`            | Mask sensitive data globally                                                                 | `false`          |
+| `MCP_DISABLE_KUBERNETES_PLUGIN` | Disable the Kubernetes plugin (`true`/`1`)                                                   | unset            |
+| `MCP_DISABLE_HELM_PLUGIN`       | Disable the Helm plugin (`true`/`1`)                                                         | unset            |
 
 ### Mode and capabilities
 
@@ -113,7 +114,7 @@ HTTP mode refuses to start without both approval variables. Multi-replica deploy
 | `MCP_MODE`             | Exposed tools                                                                                    |
 | ---------------------- | ------------------------------------------------------------------------------------------------ |
 | unset / `code` / `all` | `run_code`, `kube_pod_exec`                                                                      |
-| `tools`                | `kube_list`, `kube_get`, `kube_logs`, `helm`, `kube_pod_exec`, plus detected `argo` and `argocd` |
+| `tools`                | `kube_list`, `kube_get`, `kube_logs`, `kube_contexts`, `helm`, `kube_pod_exec`, plus detected `argo` and `argocd` |
 
 Domain tools use an `operation` discriminator:
 
@@ -121,7 +122,32 @@ Domain tools use an `operation` discriminator:
 - `argo` — `list` \| `get` \| `logs` \| `cron_list` (when `Workflow` or `CronWorkflow` is discoverable)
 - `argocd` — `list` \| `get` \| `resources` \| `logs` \| `history` \| `status` (when `Application` is discoverable, or with `ARGOCD_SERVER` + `ARGOCD_AUTH_TOKEN`)
 
-Discovery is cached per kube context for 60 s. Missing optional APIs are omitted, not fatal.
+Discovery is cached per kube context for 60 s. Missing optional APIs are omitted, not fatal. `argo` and `argocd` are registered when the API exists in the default context or in any exact context name listed in `MCP_KUBE_CONTEXTS`.
+
+## Multiple clusters
+
+Every cluster tool accepts an optional `context` argument (a kubeconfig context name or an `MCP_KUBE_CONTEXTS` alias); `kube_contexts` lists the contexts you can target. Without it, calls behave as before: `MCP_KUBE_CONTEXT`, then the kubeconfig current-context. Context is per call rather than per session, which keeps HTTP mode stateless and lets one script query several clusters concurrently.
+
+`MCP_KUBE_CONTEXTS` is a comma-separated list. Plain entries are context names with optional `*` wildcards; `alias=context` entries map a short name to a real context. Once set, only matching contexts, alias targets, and `MCP_KUBE_CONTEXT` are reachable, including for Helm/Argo/Argo CD CLI fallbacks, which receive `--kube-context`/`--context` for the resolved context. Add `*` to keep every context while defining aliases.
+
+```bash
+MCP_KUBE_CONTEXT=dev \
+MCP_KUBE_CONTEXTS='dev,staging-*,prod=arn:aws:eks:eu-west-1:123456789012:cluster/prod' \
+npx -y kubeview-mcp
+```
+
+In `run_code`, set a default for the whole script with the `context` argument, or scope it with `tools.withContext()`; a per-call `context` always wins:
+
+```ts
+const staging = tools.withContext('staging-eu');
+const [stagingApi, prodApi] = await Promise.all([
+  staging.kubernetes.diagnose({ resourceType: 'deployment', name: 'api', namespace: 'shop' }),
+  tools.kubernetes.diagnose({ resourceType: 'deployment', name: 'api', namespace: 'shop', context: 'prod' }),
+]);
+return { staging: stagingApi.summary, prod: prodApi.summary };
+```
+
+`kube_pod_exec` resolves the context before asking for approval; the approval prompt names it, and the approval is bound to it.
 
 ## Code mode
 
@@ -131,6 +157,7 @@ Inside `run_code`:
 
 - Typed `tools` namespaces for Kubernetes, Helm, and any detected Argo capabilities, generated from live schemas so parameters cannot be hallucinated.
 - Progressive discovery: `tools.list()`, `tools.search()`, `tools.help()`, and `tools.disabled()` (the last reports *why* a capability was blocked).
+- Multi-cluster access: `tools.kubernetes.contexts()`, `tools.withContext(name)`, and per-call `context` arguments (see [Multiple clusters](#multiple-clusters)).
 - A locked-down runtime with only `console` and `tools` in scope — no filesystem, no network, no `process`.
 
 | Capability          | Inside `run_code`                | Top-level tool                                           |

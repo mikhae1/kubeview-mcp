@@ -69,7 +69,7 @@ describe('Kubernetes MCP Server', () => {
     }
   });
 
-  it('exposes the deterministic five-tool base in direct tools mode', async () => {
+  it('exposes the deterministic six-tool base in direct tools mode', async () => {
     const previousArgo = process.env.MCP_ARGO_TOOLS;
     const previousArgoCD = process.env.MCP_ARGOCD_TOOLS;
     process.env.MCP_ARGO_TOOLS = 'off';
@@ -84,6 +84,7 @@ describe('Kubernetes MCP Server', () => {
         'kube_list',
         'kube_get',
         'kube_logs',
+        'kube_contexts',
         'helm',
         'kube_pod_exec',
       ]);
@@ -101,7 +102,7 @@ describe('Kubernetes MCP Server', () => {
     }
   });
 
-  it('exposes seven deterministic direct tools when both optional domains are on', async () => {
+  it('exposes eight deterministic direct tools when both optional domains are on', async () => {
     const previousArgo = process.env.MCP_ARGO_TOOLS;
     const previousArgoCD = process.env.MCP_ARGOCD_TOOLS;
     process.env.MCP_ARGO_TOOLS = 'on';
@@ -115,6 +116,7 @@ describe('Kubernetes MCP Server', () => {
         'kube_list',
         'kube_get',
         'kube_logs',
+        'kube_contexts',
         'helm',
         'kube_pod_exec',
         'argo',

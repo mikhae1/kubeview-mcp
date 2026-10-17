@@ -149,6 +149,42 @@ describe('RunCodeTool', () => {
     expect(mockExecutor).not.toHaveBeenCalled();
   });
 
+  it('defaults the context for context-aware tools from run_code and tools.withContext()', async () => {
+    const tool = new RunCodeTool(undefined, '/path/does/not/exist');
+    const executor = jest.fn().mockResolvedValue({ items: [] });
+    tool.setToolExecutor(executor);
+    const contextSchema = {
+      type: 'object' as const,
+      properties: { namespace: { type: 'string' }, context: { type: 'string' } },
+    };
+    tool.setTools([
+      { name: 'kube_list', inputSchema: contextSchema },
+      { name: 'kube_contexts', inputSchema: { type: 'object', properties: {} } },
+    ]);
+
+    const response = await tool.execute({
+      context: 'staging',
+      code: `
+        await tools.kubernetes.list({ namespace: 'api' });
+        await tools.kubernetes.list({ namespace: 'api', context: 'prod' });
+        await tools.withContext('dev').kubernetes.list({});
+        await tools.withContext('dev').call('kube_list', {});
+        await tools.kubernetes.contexts({});
+        return 'ok';
+      `,
+    });
+
+    expect((response as any).success).toBe(true);
+    expect(executor.mock.calls).toEqual([
+      ['kube_list', { namespace: 'api', context: 'staging' }],
+      ['kube_list', { namespace: 'api', context: 'prod' }],
+      ['kube_list', { context: 'dev' }],
+      ['kube_list', { context: 'dev' }],
+      ['kube_contexts', {}],
+    ]);
+    expect(tool.generateGlobalDts()).toContain('withContext(context: string): ToolsApi');
+  });
+
   it('reports permanent and configurable denials through tools.disabled()', async () => {
     const tool = new RunCodeTool(undefined, '/path/does/not/exist');
     tool.setDisabledToolDetails(disabledToolDetails(['kube_port_forward']));

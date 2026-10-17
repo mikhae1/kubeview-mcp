@@ -19,9 +19,10 @@ Reusable investigation playbooks for debugging Kubernetes clusters using KubeVie
 - **Default surface**: `run_code`, approval-gated `kube_pod_exec`
 - **Code discovery**: `tools.list()`, `tools.search()`, `tools.help()`, `tools.disabled()`
 - **Kubernetes namespace**: list/get resources, metrics, unified logs, network probes, and configurable port-forward
-- **Direct tools mode**: `kube_list`, `kube_get`, `kube_logs`, `helm`, `kube_pod_exec`, plus detected `argo` and `argocd`
+- **Direct tools mode**: `kube_list`, `kube_get`, `kube_logs`, `kube_contexts`, `helm`, `kube_pod_exec`, plus detected `argo` and `argocd`
+- **Other clusters**: list targets with `kube_contexts` (`tools.kubernetes.contexts()`), then pass `context` (name or alias) on any call, or use `tools.withContext('staging')` / the `run_code` `context` argument
 
-In default code mode, capabilities use typed namespaces such as `tools.kubernetes.list` and `tools.helm.get`.
+In default code mode, capabilities use typed namespaces such as `tools.kubernetes.list` and `tools.helm.get`. When the user names a cluster or environment ("in staging"), pass it as `context` rather than assuming the default context.
 
 ## Debugging Decision Tree
 

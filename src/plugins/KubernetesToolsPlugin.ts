@@ -13,7 +13,9 @@ import {
   ExecTool,
   KubeNetTool,
   KubeLogTool,
+  KubeContextsTool,
 } from '../tools/kubernetes/index.js';
+import { splitContextArgument, withContextParameter } from '../kubernetes/KubeContexts.js';
 import { BaseToolsPlugin } from './BaseToolsPlugin.js';
 
 /**
@@ -47,6 +49,7 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
       new PortForwardTool(),
       new ExecTool(),
       new KubeNetTool(),
+      new KubeContextsTool(),
     ];
   }
 
@@ -90,41 +93,25 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
       throw new Error('Kubernetes plugin is disabled');
     }
 
-    const plugin = new KubernetesToolsPlugin();
+    const logger = this.createLogger();
+    const plugin = new KubernetesToolsPlugin(logger ? { logger } : undefined);
     plugin.commands = plugin.createToolInstances();
     plugin.buildCommandMap();
 
-    const logger = this.createLogger();
-    const envConfig = plugin.buildConfigFromEnv();
-    const client = new KubernetesClient(logger ? { ...envConfig, logger } : envConfig);
-    await client.refreshCurrentContext();
-    const connected = await client.testConnection();
-    if (!connected) {
-      throw new Error('Failed to connect to Kubernetes cluster');
-    }
-
     const cmd = plugin.commandMap.get(commandName);
     if (!cmd) throw new Error(`Unknown tool: ${commandName}`);
-    const execPromise = cmd.execute(params as any, client);
-    // Diagnosis owns its deadline so supplemental timeouts can return partial evidence.
-    if (cmd.tool.name === 'kube_diagnose') return execPromise;
-    const timeoutMs = plugin.computeGlobalTimeoutMs(params);
-    // Use BaseToolsPlugin timeout helper
-    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-    // @ts-ignore - accessing protected method from static context via instance
-    return plugin.withTimeout(execPromise, timeoutMs, cmd.tool?.name || commandName);
+    return plugin.runTool(cmd, params);
   }
 
   /**
-   * Get or create a Kubernetes client, reusing cached instances when possible.
-   * This method can be called by other plugins to share the same client instance.
+   * Get or create a client pinned to the requested context (name or alias), or to the
+   * default context when none is requested. Clients are cached per resolved context and
+   * never switch context, so concurrent calls against different clusters cannot interfere.
+   * Other plugins call this to share the same client instances.
    */
-  public async createOrReuseClient(): Promise<KubernetesClient> {
+  public async createOrReuseClient(requestedContext?: string): Promise<KubernetesClient> {
     try {
-      // Reuse client by current context if available and not expired
-      const tempClientForContext = new KubernetesClient(this.config);
-      await tempClientForContext.refreshCurrentContext();
-      const contextName = tempClientForContext.getCurrentContext();
+      const contextName = this.resolveContextName(requestedContext);
 
       const now = Date.now();
       const lastUsed = this.lastUsedAtByContext.get(contextName) ?? 0;
@@ -134,12 +121,12 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
         return cached;
       }
 
-      const client = tempClientForContext; // reuse the prepared client
+      const client = new KubernetesClient({ ...this.config, context: contextName });
       const connected = await client.testConnection();
       if (!connected) {
-        throw new Error('Failed to connect to Kubernetes cluster');
+        throw new Error(`Failed to connect to Kubernetes cluster (context '${contextName}')`);
       }
-      this.logger?.info('Kubernetes client ready');
+      this.logger?.info(`Kubernetes client ready for context '${contextName}'`);
       this.clientCacheByContext.set(contextName, client);
       this.lastUsedAtByContext.set(contextName, now);
       return client;
@@ -147,6 +134,25 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
       this.logger?.error('Failed to create new Kubernetes client', error);
       throw error;
     }
+  }
+
+  /**
+   * Resolve a context name or alias, or the default context, against a fresh kubeconfig read.
+   * Throws KubeContextError for unknown or disallowed contexts.
+   */
+  public resolveContextName(requestedContext?: string): string {
+    return new KubernetesClient(this.config).resolveContext(requestedContext);
+  }
+
+  private async runTool(command: BaseTool, params: unknown): Promise<any> {
+    const { context, args } = splitContextArgument(params);
+    const client = command.kubeConfigOnly
+      ? new KubernetesClient(this.config)
+      : await this.createOrReuseClient(context);
+    const execPromise = command.execute(args, client);
+    // Diagnosis owns its deadline so supplemental timeouts can return partial evidence.
+    if (command.tool.name === 'kube_diagnose') return execPromise;
+    return this.withTimeout(execPromise, this.computeGlobalTimeoutMs(args), command.tool.name);
   }
 
   /** Build Kubernetes client config from environment variables */
@@ -179,13 +185,8 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
 
       // Register each command with the server
       for (const command of this.commands) {
-        server.registerTool(command.tool, async (params: unknown) => {
-          const client = await this.createOrReuseClient();
-          const execPromise = command.execute(params as any, client);
-          if (command.tool.name === 'kube_diagnose') return execPromise;
-          const timeoutMs = this.computeGlobalTimeoutMs(params);
-          return this.withTimeout(execPromise, timeoutMs, command.tool?.name);
-        });
+        const tool = command.kubeConfigOnly ? command.tool : withContextParameter(command.tool);
+        server.registerTool(tool, (params: unknown) => this.runTool(command, params));
       }
 
       this.logger.info(
@@ -220,11 +221,7 @@ export class KubernetesToolsPlugin extends BaseToolsPlugin<BaseTool> {
       return undefined;
     }
 
-    return async (params: any) => {
-      const client = await this.createOrReuseClient();
-      // Context refresh is already handled in createNewClient()
-      return command.execute(params, client);
-    };
+    return (params: any) => this.runTool(command, params);
   }
 
   async shutdown(): Promise<void> {

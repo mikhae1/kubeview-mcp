@@ -29,6 +29,11 @@ export abstract class BaseToolsPlugin<TTool extends ToolLike> implements MCPPlug
     return false;
   }
 
+  /** Optional: adjust the tool definition registered with the server */
+  protected toolDefinition(command: TTool): Tool {
+    return command.tool;
+  }
+
   /** Optional: custom wrapping for tool handlers */
 
   protected getHandlerForTool(_tool: TTool): (params: any) => Promise<any> {
@@ -84,7 +89,7 @@ export abstract class BaseToolsPlugin<TTool extends ToolLike> implements MCPPlug
       this.buildCommandMap();
 
       for (const command of this.commands) {
-        server.registerTool(command.tool, async (params: any) => {
+        server.registerTool(this.toolDefinition(command), async (params: any) => {
           const handler = this.getHandlerForTool(command);
           return handler(params);
         });

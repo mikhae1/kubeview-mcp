@@ -11,6 +11,11 @@ export interface BaseTool {
   tool: Tool;
 
   /**
+   * The tool reads kubeconfig only: it gets an unconnected client and no `context` argument
+   */
+  readonly kubeConfigOnly?: boolean;
+
+  /**
    * Execute the command with given parameters
    */
   execute(params: any, client: KubernetesClient): Promise<any>;

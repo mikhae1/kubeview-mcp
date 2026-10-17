@@ -14,6 +14,7 @@ describe('optional capability detection', () => {
     'MCP_DISABLE_ARGOCD_PLUGIN',
     'ARGOCD_SERVER',
     'ARGOCD_AUTH_TOKEN',
+    'MCP_KUBE_CONTEXTS',
   ] as const;
   const original = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
   const getRaw = jest.fn();
@@ -65,6 +66,30 @@ describe('optional capability detection', () => {
 
     await detectOptionalCapabilities({}, 61_000);
     expect(getRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it('registers capabilities found in any exact context named by MCP_KUBE_CONTEXTS', async () => {
+    process.env.MCP_KUBE_CONTEXTS = 'dev-context,staging-*,ops=ops-context';
+    const probed: Array<string | undefined> = [];
+    (KubernetesClient as unknown as jest.Mock).mockImplementation(
+      (config: { context?: string } = {}) => ({
+        getCurrentContext: () => config.context ?? 'dev-context',
+        getRaw: jest.fn(async () => {
+          probed.push(config.context);
+          return config.context === 'ops-context'
+            ? { resources: [{ name: 'applications' }] }
+            : { resources: [] };
+        }),
+      }),
+    );
+
+    await expect(detectOptionalCapabilities()).resolves.toEqual({
+      argo: false,
+      argoWorkflows: false,
+      argoCronWorkflows: false,
+      argocd: true,
+    });
+    expect(probed).toEqual([undefined, 'ops-context']);
   });
 
   it('enables remote Argo CD without discovery when Argo is off', async () => {
