@@ -14,6 +14,7 @@ import { HelmToolsPlugin } from './plugins/HelmToolsPlugin.js';
 import { ArgoToolsPlugin } from './plugins/ArgoToolsPlugin.js';
 import { ArgoCDToolsPlugin } from './plugins/ArgoCDToolsPlugin.js';
 import { RunCodeTool } from './tools/RunCodeTool.js';
+import { IsolatedRuntime } from './agent/runtime/IsolatedRuntime.js';
 import { loadCodeModeConfig } from './utils/CodeModeConfig.js';
 import { VERSION } from './version.js';
 import {
@@ -68,7 +69,7 @@ interface InternalCatalog {
   optional: OptionalCapabilities;
 }
 
-async function createInternalCatalog(): Promise<InternalCatalog> {
+export async function createInternalCatalog(): Promise<InternalCatalog> {
   const internalServer = new MCPServer({
     skipTransportErrorHandling: true,
     skipGracefulShutdown: true,
@@ -268,6 +269,10 @@ export async function main(): Promise<void> {
 
   try {
     const mode = getMCPMode();
+    if (mode !== 'tools') {
+      const runtime = await IsolatedRuntime.create(8);
+      runtime.dispose();
+    }
     const transportConfig = loadTransportConfig();
     assertSensitiveApprovalDeploymentConfig(transportConfig.transport);
 

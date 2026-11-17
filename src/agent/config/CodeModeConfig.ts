@@ -8,8 +8,8 @@ export const CodeModeConfigSchema = z.object({
   disabledTools: z.array(z.string().min(1)).default([...DEFAULT_CODE_MODE_DISABLED_TOOLS]),
   sandbox: z
     .object({
-      memoryLimitMb: z.number().optional(),
-      timeoutMs: z.number().optional(),
+      memoryLimitMb: z.number().int().min(8).optional(),
+      timeoutMs: z.number().int().min(1).optional(),
     })
     .default({}),
   servers: z
@@ -22,15 +22,7 @@ export const CodeModeConfigSchema = z.object({
         timeoutMs: z.number().optional(),
       }),
     )
-    .min(1)
-    .default([
-      {
-        name: 'kubeview-mcp',
-        command: 'node',
-        args: ['./dist/src/cli/cli.js'],
-        timeoutMs: 15000,
-      },
-    ]),
+    .default([]),
 });
 
 export type CodeModeConfig = z.infer<typeof CodeModeConfigSchema>;

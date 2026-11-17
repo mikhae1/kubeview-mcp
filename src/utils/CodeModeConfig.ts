@@ -13,8 +13,8 @@ export const CodeModeConfigSchema = z.object({
   disabledTools: z.array(z.string().min(1)).default([...DEFAULT_CODE_MODE_DISABLED_TOOLS]),
   sandbox: z
     .object({
-      memoryLimitMb: z.number().default(256),
-      timeoutMs: z.number().default(5000),
+      memoryLimitMb: z.number().int().min(8).default(256),
+      timeoutMs: z.number().int().min(1).default(5000),
     })
     .prefault({}),
   servers: z

@@ -1,7 +1,8 @@
 import { Tool } from '@modelcontextprotocol/server';
 import { readFileSync } from 'fs';
 import path from 'path';
-import vm from 'node:vm';
+import { IsolatedRuntime } from '../agent/runtime/IsolatedRuntime.js';
+import { TOOLS_BOOTSTRAP, CONSOLE_BOOTSTRAP } from '../agent/runtime/ToolsBootstrap.js';
 import ts from 'typescript';
 import { z } from 'zod';
 import { ToolDescriptionBuilder } from '../agent/codegen/ToolDescriptionBuilder.js';
@@ -172,11 +173,7 @@ export class RunCodeTool {
     const stdout: string[] = [];
     const stderr: string[] = [];
 
-    const context = vm.createContext({
-      console: this.createConsoleCapture(stdout, stderr),
-      tools: this.createToolsNamespace(toolMetadata, params.context),
-      input: params.input,
-    });
+    let runtime: IsolatedRuntime | undefined;
 
     // Wrap code in async IIFE
     const wrappedCode = `
@@ -195,9 +192,33 @@ ${code}
     }).outputText;
 
     try {
-      const script = new vm.Script(transpiled, { filename: 'agent-code.js' });
-      const evaluation = script.runInContext(context, { timeout: this.config.timeoutMs ?? 30000 });
-      const result = await this.withWallClockTimeout(Promise.resolve(evaluation));
+      runtime = await IsolatedRuntime.create(this.config.memoryLimitMb, this.config.timeoutMs);
+      await runtime.setData('input', params.input);
+      await runtime.setData('__defaultContext', params.context);
+      await runtime.setData('__disabledTools', this.disabledToolInfo);
+      await runtime.setData(
+        '__toolEntries',
+        toolMetadata.map((tool) => ({
+          ...tool,
+          ...getToolNamespace(tool.name),
+          accessor: formatToolAccessor(tool.name),
+          camelName: toCamelCase(tool.name),
+          acceptsContext: acceptsContext(tool.inputSchema),
+          parameters: tool.inputSchema ? this.extractParametersFromSchema(tool.inputSchema) : [],
+        })),
+      );
+      await runtime.bind('__callMCPTool', (name, args) => this.invokeTool(name, args));
+      await runtime.bind(
+        '__writeConsole',
+        (level, message) => {
+          this.pushBounded(level === 'warn' || level === 'error' ? stderr : stdout, message);
+        },
+        false,
+      );
+      await runtime.context.eval(CONSOLE_BOOTSTRAP + TOOLS_BOOTSTRAP, {
+        timeout: runtime.timeoutMs,
+      });
+      const result = await runtime.evaluate(transpiled);
 
       return this.buildResponse({
         success: true,
@@ -214,6 +235,8 @@ ${code}
         stderr,
         isError: true,
       });
+    } finally {
+      runtime?.dispose();
     }
   }
 
@@ -435,130 +458,6 @@ return await tools.helm.get({
     );
   }
 
-  private createToolsNamespace(tools: ToolMetadata[], defaultContext?: string): any {
-    const namespaces: Record<string, Record<string, (args: any) => Promise<any>>> = {
-      kubernetes: {},
-      helm: {},
-      argo: {},
-      argocd: {},
-      other: {},
-    };
-
-    const contextAware = new Set(
-      tools.filter((tool) => acceptsContext(tool.inputSchema)).map((tool) => tool.qualifiedName),
-    );
-    const invoke = (qualifiedName: string, args?: Record<string, unknown>) =>
-      this.invokeTool(
-        qualifiedName,
-        defaultContext && contextAware.has(qualifiedName) && args?.context === undefined
-          ? { ...args, context: defaultContext }
-          : args,
-      );
-
-    for (const tool of tools) {
-      const { namespace, methodName } = getToolNamespace(tool.name);
-      if (!namespaces[namespace]) {
-        namespaces[namespace] = {};
-      }
-      namespaces[namespace][methodName] = (args: any) => invoke(tool.qualifiedName, args);
-    }
-
-    const list = (server?: string) => {
-      const filtered = server ? tools.filter((t) => t.server === server) : tools;
-      return filtered.map((t) => ({
-        ...t,
-        name: formatToolAccessor(t.name),
-      }));
-    };
-
-    const search = (query: string, limit = 10) => {
-      const normalized = query.toLowerCase();
-      return tools
-        .filter(
-          (tool) =>
-            tool.name.toLowerCase().includes(normalized) ||
-            (tool.description ?? '').toLowerCase().includes(normalized),
-        )
-        .slice(0, limit);
-    };
-
-    const help = (toolName: string) => {
-      const tool = this.findToolByName(toolName, tools);
-      if (!tool) return null;
-      const params = tool.inputSchema ? this.extractParametersFromSchema(tool.inputSchema) : [];
-      return {
-        name: tool.name,
-        qualifiedName: tool.qualifiedName,
-        description: tool.description,
-        parameters: params,
-      };
-    };
-
-    const call = (qualifiedName: string, args?: Record<string, unknown>) =>
-      invoke(qualifiedName, args);
-
-    const servers = () => Array.from(new Set(tools.map((t) => t.server)));
-    const disabled = () => this.disabledToolInfo.map((detail) => ({ ...detail }));
-    const withContext = (context: string) => {
-      if (typeof context !== 'string' || !context.trim()) {
-        throw new Error('tools.withContext() requires a context name or alias');
-      }
-      return this.createToolsNamespace(tools, context.trim());
-    };
-
-    return {
-      kubernetes: namespaces.kubernetes,
-      helm: namespaces.helm,
-      argo: namespaces.argo,
-      argocd: namespaces.argocd,
-      other: namespaces.other,
-      list,
-      search,
-      help,
-      call,
-      servers,
-      disabled,
-      withContext,
-    };
-  }
-
-  private findToolByName(toolName: string, tools: ToolMetadata[]): ToolMetadata | undefined {
-    if (!toolName) return undefined;
-    const normalized = toolName.replace(/([A-Z])/g, '_$1').toLowerCase();
-    return tools.find(
-      (tool) =>
-        tool.name === normalized ||
-        tool.name === toolName ||
-        toCamelCase(tool.name) === toolName ||
-        toCamelCase(tool.name) === toCamelCase(toolName),
-    );
-  }
-
-  private createConsoleCapture(stdout: string[], stderr: string[]) {
-    const format = (args: unknown[]) =>
-      args.map((arg) => this.stringifyConsoleValue(arg)).join(' ');
-    return {
-      log: (...args: unknown[]) => this.pushBounded(stdout, format(args)),
-      info: (...args: unknown[]) => this.pushBounded(stdout, format(args)),
-      warn: (...args: unknown[]) => this.pushBounded(stderr, format(args)),
-      error: (...args: unknown[]) => this.pushBounded(stderr, format(args)),
-    };
-  }
-
-  private stringifyConsoleValue(value: unknown): string {
-    if (typeof value === 'string') {
-      return value;
-    }
-    if (value instanceof Error) {
-      return value.stack ?? value.message;
-    }
-    try {
-      return JSON.stringify(value);
-    } catch {
-      return String(value);
-    }
-  }
-
   private serializeError(error: unknown) {
     if (error && typeof error === 'object') {
       const errObject = error as { message?: unknown; name?: unknown; stack?: unknown };
@@ -629,24 +528,6 @@ return await tools.helm.get({
   private truncateOutput(value: string): string {
     if (value.length <= MAX_CAPTURED_OUTPUT_CHARS) return value;
     return `${value.slice(0, MAX_CAPTURED_OUTPUT_CHARS)}\n[output truncated]`;
-  }
-
-  private async withWallClockTimeout<T>(promise: Promise<T>): Promise<T> {
-    const timeoutMs = this.config.timeoutMs ?? 30_000;
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`run_code exceeded the ${timeoutMs}ms wall-clock timeout`)),
-            timeoutMs,
-          );
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
   }
 
   private async invokeTool(qualifiedName: string, args: unknown): Promise<any> {

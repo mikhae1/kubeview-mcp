@@ -5,6 +5,113 @@ import { RunCodeTool } from '../../src/tools/RunCodeTool.js';
 import { disabledToolDetails } from '../../src/utils/ToolPolicy.js';
 
 describe('RunCodeTool', () => {
+  it('keeps host capabilities outside the isolate, including function constructors', async () => {
+    const tool = new RunCodeTool(undefined, '/nonexistent');
+    const response = await tool.execute({
+      code: `return {
+      process: typeof process, require: typeof require, Buffer: typeof Buffer,
+      fetch: typeof fetch, fs: typeof fs,
+      consoleConstructor: console.log.constructor('return typeof process')(),
+      toolConstructor: tools.call.constructor('return typeof process')(),
+      asyncConstructor: await tools.call.constructor('return typeof require')(),
+      bridge: typeof __callMCPToolBridge,
+      ivm: typeof ivm,
+    };`,
+    });
+    expect(response).toMatchObject({
+      success: true,
+      result: {
+        process: 'undefined',
+        require: 'undefined',
+        Buffer: 'undefined',
+        fetch: 'undefined',
+        fs: 'undefined',
+        consoleConstructor: 'undefined',
+        toolConstructor: 'undefined',
+        asyncConstructor: 'undefined',
+        bridge: 'undefined',
+        ivm: 'undefined',
+      },
+    });
+  });
+
+  it('copies tool results and arguments without sharing host prototypes or state', async () => {
+    const tool = new RunCodeTool(undefined, '/nonexistent');
+    const hostResult = { nested: { value: 1 } };
+    let received: any;
+    tool.setToolExecutor(async (_name, args) => {
+      received = args;
+      return hostResult;
+    });
+    expect(
+      await tool.execute({
+        code: `
+      const args = { nested: { value: 1 } };
+      const result = await tools.call('test', args);
+      args.nested.value = 2;
+      result.nested.value = 3;
+      return result.constructor.constructor('return typeof process')();
+    `,
+      }),
+    ).toMatchObject({ success: true, result: 'undefined' });
+    expect(hostResult.nested.value).toBe(1);
+    expect(received.nested.value).toBe(1);
+  });
+
+  it('stops CPU work resumed after await and permits subsequent executions', async () => {
+    const tool = new RunCodeTool({ memoryLimitMb: 32, timeoutMs: 100 }, '/nonexistent');
+    tool.setToolExecutor(async () => ({ ok: true }));
+    const response = await tool.execute({ code: `await tools.call('test'); while (true) {}` });
+    expect(response.success).toBe(false);
+    expect(await tool.execute({ code: 'return 42;' })).toMatchObject({ success: true, result: 42 });
+  });
+
+  it('does not continue tool calls after its asynchronous deadline', async () => {
+    const tool = new RunCodeTool({ memoryLimitMb: 32, timeoutMs: 100 }, '/nonexistent');
+    let finish!: (value: unknown) => void;
+    const executor = jest.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    tool.setToolExecutor(executor);
+    const response = await tool.execute({
+      code: `await tools.call('first'); await tools.call('second');`,
+    });
+    expect(response.success).toBe(false);
+    finish({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(executor).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts each execution with fresh globals and metadata', async () => {
+    const tool = new RunCodeTool(undefined, '/nonexistent');
+    await tool.execute({ code: 'globalThis.persisted = true; tools.list = () => [1];' });
+    expect(
+      await tool.execute({ code: 'return { leaked: typeof persisted, tools: tools.list() };' }),
+    ).toMatchObject({ success: true, result: { leaked: 'undefined', tools: [] } });
+  });
+
+  it('copies tool results and metadata instead of exposing host objects', async () => {
+    const tool = new RunCodeTool(undefined, '/nonexistent');
+    const hostResult = { nested: { value: 'original' } };
+    const schema = { type: 'object' as const, properties: {} };
+    tool.setToolExecutor(async () => hostResult);
+    tool.setTools([{ name: 'kube_get', inputSchema: schema }]);
+    const response = await tool.execute({
+      code: `
+      const result = await tools.kubernetes.get({});
+      result.nested.value = 'guest';
+      tools.list()[0].inputSchema.type = 'guest';
+      return result.constructor.constructor('return typeof process')();
+    `,
+    });
+    expect(response).toMatchObject({ success: true, result: 'undefined' });
+    expect(hostResult.nested.value).toBe('original');
+    expect(schema.type).toBe('object');
+  });
+
   it('executes code and returns values', async () => {
     const tool = new RunCodeTool(undefined, '/path/does/not/exist');
     const response = await tool.execute({

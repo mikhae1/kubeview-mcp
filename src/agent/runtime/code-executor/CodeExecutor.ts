@@ -1,4 +1,4 @@
-import ivm from 'isolated-vm';
+import type ivm from 'isolated-vm';
 import { promises as fs } from 'fs';
 import path from 'path';
 import ts from 'typescript';
@@ -11,117 +11,124 @@ export interface CodeExecutorOptions {
 }
 
 interface CompiledModule {
-  module: ivm.Module;
-  path: string;
+  code: string;
+  dependencies: Record<string, string>;
 }
 
+/** Resolves files on the host; evaluates all module code and exports inside the isolate. */
 export class CodeExecutor {
-  private readonly moduleCache = new Map<string, Promise<CompiledModule>>();
-  private readonly modulePaths = new Map<ivm.Module, string>();
-
   constructor(
     private readonly isolate: ivm.Isolate,
     private readonly context: ivm.Context,
     private readonly options: CodeExecutorOptions,
   ) {}
 
-  public async execute(entryFile: string): Promise<void> {
-    const entryPath = this.resolveAbsolutePath(entryFile, path.resolve(this.options.workspaceDir));
-    const compiled = await this.loadModule(entryPath);
-    await compiled.module.evaluate({ timeout: this.options.timeoutMs ?? 5_000 });
-  }
-
-  private async loadModule(resolvedPath: string): Promise<CompiledModule> {
-    if (this.moduleCache.has(resolvedPath)) {
-      return this.moduleCache.get(resolvedPath)!;
-    }
-
-    const promise = this.compileModule(resolvedPath);
-    this.moduleCache.set(resolvedPath, promise);
-    return promise;
-  }
-
-  private async compileModule(resolvedPath: string): Promise<CompiledModule> {
-    const source = await fs.readFile(resolvedPath, 'utf-8');
-    const transpiled = resolvedPath.endsWith('.json')
-      ? this.wrapJsonModule(source)
-      : ts.transpileModule(source, {
-          compilerOptions: {
-            module: ts.ModuleKind.ESNext,
-            target: ts.ScriptTarget.ES2022,
-            moduleResolution: ts.ModuleResolutionKind.NodeNext,
-            esModuleInterop: true,
-            jsx: ts.JsxEmit.Preserve,
-          },
-          fileName: resolvedPath,
-        }).outputText;
-
-    const module = await this.isolate.compileModule(transpiled, { filename: resolvedPath });
-    this.modulePaths.set(module, resolvedPath);
-    await module.instantiate(this.context, (specifier, referencingModule) =>
-      this.resolveImport(specifier, referencingModule),
-    );
-
-    return { module, path: resolvedPath };
-  }
-
-  private async resolveImport(
-    specifier: string,
-    referencingModule: ivm.Module,
-  ): Promise<ivm.Module> {
-    const basePath =
-      this.modulePaths.get(referencingModule) ?? path.resolve(this.options.workspaceDir);
-
-    const resolvedPath = await this.resolveModulePath(specifier, basePath);
-    const compiled = await this.loadModule(resolvedPath);
-    return compiled.module;
-  }
-
-  private async resolveModulePath(specifier: string, basePath: string): Promise<string> {
-    if (!specifier.startsWith('.') && !specifier.startsWith('/')) {
-      throw new Error(`Only relative imports are supported inside sandbox. Got: ${specifier}`);
-    }
-
-    const resolutionBase = specifier.startsWith('.')
-      ? path.dirname(basePath)
-      : path.resolve(this.options.workspaceDir);
-
-    const candidates = this.expandCandidates(path.resolve(resolutionBase, specifier));
-    for (const candidate of candidates) {
-      if (await this.pathExists(candidate)) {
-        return candidate;
+  async execute(entryFile: string): Promise<void> {
+    const root = await fs.realpath(this.options.workspaceDir);
+    const modules = new Map<string, CompiledModule>();
+    const load = async (file: string): Promise<string> => {
+      const realPath = await fs.realpath(file);
+      if (realPath !== root && !realPath.startsWith(root + path.sep)) {
+        throw new Error('Module imports and entry files must remain inside the workspace.');
       }
-    }
-
-    throw new Error(`Unable to resolve module '${specifier}' from '${basePath}'`);
-  }
-
-  private expandCandidates(resolved: string): string[] {
-    const candidates = [resolved];
-    const extensions = ['.ts', '.js', '.mjs', '.cjs', '.json'];
-    for (const ext of extensions) {
-      candidates.push(resolved + ext);
-    }
-    candidates.push(path.join(resolved, 'index.ts'));
-    candidates.push(path.join(resolved, 'index.js'));
-    return candidates;
-  }
-
-  private async pathExists(target: string): Promise<boolean> {
+      if (modules.has(realPath)) return realPath;
+      const source = await fs.readFile(realPath, 'utf8');
+      const code = realPath.endsWith('.json')
+        ? `module.exports = ${JSON.stringify(JSON.parse(source))};`
+        : ts.transpileModule(source, {
+            compilerOptions: {
+              module: ts.ModuleKind.CommonJS,
+              target: ts.ScriptTarget.ES2022,
+              esModuleInterop: true,
+            },
+          }).outputText;
+      const compiled: CompiledModule = { code, dependencies: Object.create(null) };
+      modules.set(realPath, compiled);
+      const parsed = ts.createSourceFile(
+        realPath,
+        code,
+        ts.ScriptTarget.ES2022,
+        true,
+        ts.ScriptKind.JS,
+      );
+      const specifiers = new Set<string>();
+      const visit = (node: ts.Node): void => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === 'require' &&
+          node.arguments.length === 1 &&
+          ts.isStringLiteral(node.arguments[0])
+        ) {
+          specifiers.add(node.arguments[0].text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(parsed);
+      for (const specifier of specifiers) {
+        if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
+          throw new Error(`Only relative workspace imports are supported. Got: ${specifier}`);
+        }
+        const base = path.resolve(path.dirname(realPath), specifier);
+        const candidates = [
+          base,
+          ...['.ts', '.js', '.mjs', '.cjs', '.json'].map((ext) => base + ext),
+          path.join(base, 'index.ts'),
+          path.join(base, 'index.js'),
+        ];
+        let resolved: string | undefined;
+        for (const candidate of candidates) {
+          try {
+            if ((await fs.stat(candidate)).isFile()) {
+              resolved = candidate;
+              break;
+            }
+          } catch {
+            /* Try the next extension. */
+          }
+        }
+        if (!resolved)
+          throw new Error(`Unable to resolve module '${specifier}' from '${realPath}'`);
+        compiled.dependencies[specifier] = await load(resolved);
+      }
+      return realPath;
+    };
+    const entry = await load(path.resolve(root, entryFile));
+    // Factories, require functions, exports, and errors are all guest objects. Native module
+    // evaluation in isolated-vm 6 does not await top-level await; async factories do.
+    const definitions = [...modules]
+      .map(
+        ([id, module]) =>
+          `[${JSON.stringify(id)}, { dependencies: ${JSON.stringify(module.dependencies)}, execute: async (exports, module, require) => {\n${module.code}\n} }]`,
+      )
+      .join(',\n');
+    const script = await this.isolate.compileScript(`(async () => {
+      const modules = new Map([${definitions}]);
+      const cache = new Map();
+      const loading = new Set();
+      const load = async id => {
+        if (loading.has(id)) throw new Error('Circular workspace imports are unsupported.');
+        if (cache.has(id)) return cache.get(id).exports;
+        const definition = modules.get(id);
+        const module = { exports: {} };
+        cache.set(id, module);
+        loading.add(id);
+        for (const child of Object.values(definition.dependencies)) await load(child);
+        const require = specifier => {
+          if (!Object.hasOwn(definition.dependencies, specifier))
+            throw new Error('Module was not declared as a relative workspace import.');
+          return cache.get(definition.dependencies[specifier]).exports;
+        };
+        await definition.execute(module.exports, module, require);
+        loading.delete(id);
+        return module.exports;
+      };
+      await load(${JSON.stringify(entry)});
+    })()`);
     try {
-      await fs.access(target);
-      return true;
-    } catch {
-      return false;
+      await script.run(this.context, { timeout: this.options.timeoutMs ?? 5000, promise: true });
+    } finally {
+      script.release();
     }
-  }
-
-  private resolveAbsolutePath(filePath: string, baseDir: string): string {
-    return path.isAbsolute(filePath) ? filePath : path.resolve(baseDir, filePath);
-  }
-
-  private wrapJsonModule(source: string): string {
-    const sanitized = source.trim() || 'null';
-    return `const data = ${sanitized};\nexport default data;\n`;
   }
 }

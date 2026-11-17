@@ -19,6 +19,11 @@ export interface ToolRegistration {
   tool: Tool;
 }
 
+export interface ToolBridge {
+  getRegisteredTools(): ToolRegistration[];
+  callTool(qualifiedName: string, args: any): Promise<unknown>;
+}
+
 export interface MCPBridgeOptions {
   enablePII?: boolean;
   logger?: Logger;

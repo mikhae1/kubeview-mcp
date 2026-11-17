@@ -1,341 +1,141 @@
-import ivm from 'isolated-vm';
-import { promises as fs } from 'fs';
+import { promises as fs, constants } from 'fs';
 import path from 'path';
-import type { MCPBridge } from '../../bridge/MCPBridge.js';
-import { getToolNamespace, toCamelCase } from '../../../utils/toolNamespaces.js';
+import type { ToolBridge } from '../../bridge/MCPBridge.js';
+import {
+  getToolNamespace,
+  formatToolAccessor,
+  toCamelCase,
+} from '../../../utils/toolNamespaces.js';
 import { CodeExecutor } from '../code-executor/CodeExecutor.js';
+import { IsolatedRuntime } from '../IsolatedRuntime.js';
+import { TOOLS_BOOTSTRAP, CONSOLE_BOOTSTRAP } from '../ToolsBootstrap.js';
 import type { SandboxOptions, SandboxRuntime } from '../types.js';
 
 export class IVMSandboxManager implements SandboxRuntime {
-  private isolate?: ivm.Isolate;
-  private context?: ivm.Context;
-  private initialized = false;
+  private runtime?: IsolatedRuntime;
 
   constructor(
-    private readonly bridge: MCPBridge,
+    private readonly bridge: ToolBridge,
     private readonly options: SandboxOptions,
   ) {}
 
-  private get logger() {
-    return this.options.logger ?? console;
-  }
-
-  private get timeout(): number {
-    return this.options.timeoutMs ?? 1000;
-  }
-
-  private get memoryLimit(): number {
-    return this.options.memoryLimitMb ?? 256;
-  }
-
-  public async run(entryFile: string): Promise<void> {
-    if (!this.initialized || !this.isolate || !this.context) {
-      await this.initialize();
-    }
-    if (!this.isolate || !this.context) {
-      throw new Error('Sandbox initialization failed');
-    }
-
-    const executor = new CodeExecutor(this.isolate, this.context, {
-      workspaceDir: this.options.workspaceDir,
-      timeoutMs: this.options.timeoutMs,
-      logger: this.options.logger,
-    });
-
-    await executor.execute(entryFile);
-  }
-
-  public async dispose(): Promise<void> {
-    this.initialized = false;
-    if (this.context) {
-      await this.context.release();
-      this.context = undefined;
-    }
-    if (this.isolate) {
-      this.isolate.dispose();
-      this.isolate = undefined;
-    }
-  }
-
-  /** Initialize eagerly so the runtime factory can safely fall back on native isolate failures. */
-  public async initialize(): Promise<void> {
-    if (this.initialized) {
-      return;
-    }
-
-    this.isolate = new ivm.Isolate({
-      memoryLimit: this.memoryLimit,
-    });
-
-    this.context = await this.isolate.createContext();
-    const jail = this.context.global;
-
-    await jail.set('global', jail.derefInto());
-    await jail.set('globalThis', jail.derefInto());
-
-    await this.bootstrapConsole();
-    await this.bootstrapCallTool();
-    await this.bootstrapWorkspaceFs();
-    await this.bootstrapToolsNamespace();
-
-    this.initialized = true;
-  }
-
-  private async bootstrapConsole(): Promise<void> {
-    if (!this.context || !this.isolate) {
-      throw new Error('Sandbox not initialized');
-    }
-
-    const consoleBridge = new ivm.Reference((level: string, ...args: unknown[]) => {
-      const message = args
-        .map((arg) => {
-          try {
-            return typeof arg === 'string' ? arg : JSON.stringify(arg);
-          } catch {
-            return String(arg);
-          }
-        })
-        .join(' ');
-
-      switch (level) {
-        case 'error':
-          this.logger.error?.(message);
-          break;
-        case 'warn':
-          this.logger.warn?.(message);
-          break;
-        case 'info':
-          this.logger.info?.(message);
-          break;
-        default:
-          this.logger.debug?.(message);
-          break;
-      }
-    });
-
-    await this.context.global.set('__consoleBridge', consoleBridge);
-    await this.context.eval(
-      `
-        (() => {
-          const bridge = globalThis.__consoleBridge;
-          const levels = ['log', 'info', 'warn', 'error'];
-          const proxy = {};
-          for (const level of levels) {
-            proxy[level] = (...args) => bridge.apply(undefined, [level, ...args], { arguments: { copy: true } });
-          }
-          globalThis.console = proxy;
-        })();
-      `,
-      { timeout: this.timeout },
+  async initialize(): Promise<void> {
+    if (this.runtime) return;
+    const runtime = await IsolatedRuntime.create(
+      this.options.memoryLimitMb,
+      this.options.timeoutMs,
     );
-  }
-
-  private async bootstrapCallTool(): Promise<void> {
-    if (!this.context) {
-      throw new Error('Sandbox not initialized');
-    }
-
-    const callToolRef = new ivm.Reference(async (qualifiedName: string, args: unknown) => {
-      return this.bridge.callTool(qualifiedName, args);
-    });
-
-    await this.context.global.set('__callMCPToolBridge', callToolRef);
-    await this.context.eval(
-      `
-        globalThis.__callMCPTool = (qualifiedName, args) => {
-          const bridge = globalThis.__callMCPToolBridge;
-          return bridge.apply(undefined, [qualifiedName, args], {
-            arguments: { copy: true },
-            result: { promise: true, copy: true }
-          });
-        };
-      `,
-      { timeout: this.timeout },
-    );
-  }
-
-  private async bootstrapWorkspaceFs(): Promise<void> {
-    if (!this.context) {
-      throw new Error('Sandbox not initialized');
-    }
-
-    const root = path.resolve(this.options.workspaceDir);
-    await fs.mkdir(root, { recursive: true });
-
-    const bridge = new ivm.Reference(async (method: string, payload?: any) => {
-      switch (method) {
-        case 'readFile':
-          return fs.readFile(this.resolveWorkspacePath(root, payload?.path), 'utf-8');
-        case 'writeFile':
-          return fs.writeFile(
-            this.resolveWorkspacePath(root, payload?.path),
-            payload?.data ?? '',
-            'utf-8',
+    this.runtime = runtime;
+    try {
+      await fs.mkdir(this.options.workspaceDir, { recursive: true });
+      const root = await fs.realpath(this.options.workspaceDir);
+      await runtime.setData(
+        '__toolEntries',
+        this.bridge.getRegisteredTools().map((tool) => ({
+          server: tool.server,
+          name: tool.toolName,
+          qualifiedName: tool.qualifiedName,
+          description: tool.tool.description,
+          camelName: toCamelCase(tool.toolName),
+          ...getToolNamespace(tool.toolName),
+          accessor: formatToolAccessor(tool.toolName),
+          acceptsContext: Boolean((tool.tool.inputSchema as any)?.properties?.context),
+          parameters: this.buildParameterDocs(tool.tool.inputSchema),
+        })),
+      );
+      await runtime.setData('__disabledTools', []);
+      await runtime.bind('__callMCPTool', (name, args) => this.bridge.callTool(name, args));
+      await runtime.bind(
+        '__writeConsole',
+        (level, message) => {
+          if (this.options.logger) {
+            const log = level === 'log' ? 'debug' : level;
+            this.options.logger.log(log, message);
+          } else process.stderr.write(message + '\n');
+        },
+        false,
+      );
+      await runtime.bind('__workspaceOperation', async (method, target = '.', data = '') => {
+        if (typeof target !== 'string' || typeof data !== 'string')
+          throw new Error('Invalid workspace arguments');
+        const candidate = path.resolve(root, target);
+        const inside = (file: string) => file === root || file.startsWith(root + path.sep);
+        if (!inside(candidate)) throw new Error('Workspace access outside of root is not allowed');
+        let resolved: string;
+        try {
+          resolved = await fs.realpath(candidate);
+        } catch (error: any) {
+          if (method !== 'writeFile' || error.code !== 'ENOENT') throw error;
+          const entry = await fs.lstat(candidate).catch(() => undefined);
+          if (entry?.isSymbolicLink())
+            throw new Error('Workspace access outside of root is not allowed');
+          resolved = path.join(
+            await fs.realpath(path.dirname(candidate)),
+            path.basename(candidate),
           );
-        case 'listDir': {
-          const dir = this.resolveWorkspacePath(root, payload?.path ?? '.');
-          return fs.readdir(dir);
         }
-        case 'exists': {
-          try {
-            await fs.access(this.resolveWorkspacePath(root, payload?.path));
-            return true;
-          } catch {
-            return false;
-          }
-        }
-        default:
-          throw new Error(`Unsupported workspace fs method: ${method}`);
-      }
-    });
-
-    await this.context.global.set('__workspaceFsBridge', bridge);
-    await this.context.eval(
-      `
-        globalThis.__workspaceFs = {
-          readFile: (path) =>
-            globalThis.__workspaceFsBridge.apply(undefined, ['readFile', { path }], {
-              arguments: { copy: true },
-              result: { promise: true },
-            }),
-          writeFile: (path, data) =>
-            globalThis.__workspaceFsBridge.apply(undefined, ['writeFile', { path, data }], {
-              arguments: { copy: true },
-              result: { promise: true },
-            }),
-          listDir: (path) =>
-            globalThis.__workspaceFsBridge.apply(undefined, ['listDir', { path }], {
-              arguments: { copy: true },
-              result: { promise: true },
-            }),
-          exists: (path) =>
-            globalThis.__workspaceFsBridge.apply(undefined, ['exists', { path }], {
-              arguments: { copy: true },
-              result: { promise: true },
-            }),
-        };
-
-        globalThis.fs = {
-          readFile: (path) => globalThis.__workspaceFs.readFile(path),
-          writeFile: (path, data) => globalThis.__workspaceFs.writeFile(path, data),
-          listDir: (path) => globalThis.__workspaceFs.listDir(path),
-          exists: (path) => globalThis.__workspaceFs.exists(path),
-        };
-      `,
-      { timeout: this.timeout },
-    );
-  }
-
-  private resolveWorkspacePath(root: string, targetPath: string | undefined): string {
-    const candidate = path.resolve(root, targetPath ?? '.');
-    if (!candidate.startsWith(root)) {
-      throw new Error('Workspace access outside of root is not allowed');
-    }
-    return candidate;
-  }
-
-  private async bootstrapToolsNamespace(): Promise<void> {
-    if (!this.context || !this.isolate) {
-      throw new Error('Sandbox not initialized');
-    }
-
-    const registrations = this.bridge.getRegisteredTools();
-    const entries = registrations.map((tool) => {
-      const { namespace, methodName } = getToolNamespace(tool.toolName);
-      return {
-        server: tool.server,
-        name: tool.toolName,
-        camelName: toCamelCase(tool.toolName),
-        qualifiedName: tool.qualifiedName,
-        description: tool.tool.description,
-        namespace,
-        methodName,
-        parameters: this.buildParameterDocs(tool.tool.inputSchema),
-      };
-    });
-
-    const copy = new ivm.ExternalCopy(entries);
-    await this.context.global.set('__toolNamespaceConfig', copy.copyInto());
-    copy.release?.();
-
-    await this.context.eval(
-      `
-        (() => {
-          const entries = globalThis.__toolNamespaceConfig || [];
-          const namespaces = {
-            kubernetes: {},
-            helm: {},
-            argo: {},
-            argocd: {},
-            other: {},
-          };
-
-          for (const entry of entries) {
-            if (!namespaces[entry.namespace]) namespaces[entry.namespace] = {};
-            namespaces[entry.namespace][entry.methodName] = (args) =>
-              globalThis.__callMCPTool(entry.qualifiedName, args ?? {});
-          }
-
-          const summaries = entries.map(
-            ({ server, name, qualifiedName, description, camelName, parameters, namespace, methodName }) => ({
-              server,
-              name: 'tools.' + namespace + '.' + methodName,
-              qualifiedName,
-              description,
-              camelName,
-              parameters: parameters ?? [],
-            }),
-          );
-
-          const camelCase = (value) =>
-            value.replace(/_([a-zA-Z0-9])/g, (_, c) => (c ? c.toUpperCase() : ''));
-
-          const findTool = (toolName) => {
-            if (!toolName) return undefined;
-            const normalized = toolName.replace(/([A-Z])/g, '_$1').toLowerCase();
-            return summaries.find(
-              (tool) =>
-                tool.name === normalized ||
-                tool.name === toolName ||
-                tool.camelName === toolName ||
-                tool.camelName === camelCase(toolName),
+        if (!inside(resolved)) throw new Error('Workspace access outside of root is not allowed');
+        switch (method) {
+          case 'readFile':
+            return fs.readFile(resolved, 'utf8');
+          case 'writeFile': {
+            const file = await fs.open(
+              resolved,
+              constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
             );
+            try {
+              await file.writeFile(data, 'utf8');
+            } finally {
+              await file.close();
+            }
+            return undefined;
+          }
+          case 'listDir':
+            return fs.readdir(resolved);
+          case 'exists':
+            return true;
+          default:
+            throw new Error('Unsupported workspace fs method');
+        }
+      });
+      await runtime.context.eval(
+        CONSOLE_BOOTSTRAP +
+          TOOLS_BOOTSTRAP +
+          `
+        (() => {
+          const operation = globalThis.__workspaceOperation;
+          delete globalThis.__workspaceOperation;
+          globalThis.fs = {
+            readFile: path => operation('readFile', path),
+            writeFile: (path, data) => operation('writeFile', path, data),
+            listDir: path => operation('listDir', path),
+            exists: path => operation('exists', path).catch(() => false),
           };
-
-          globalThis.tools = {
-            kubernetes: namespaces.kubernetes,
-            helm: namespaces.helm,
-            argo: namespaces.argo,
-            argocd: namespaces.argocd,
-            other: namespaces.other,
-            list: (server) => (server ? summaries.filter((t) => t.server === server) : summaries),
-            search: (query, limit = 10) => {
-              const q = (query || '').toLowerCase();
-              return summaries
-                .filter(
-                  (t) =>
-                    t.name.toLowerCase().includes(q) ||
-                    (t.description ?? '').toLowerCase().includes(q),
-                )
-                .slice(0, limit);
-            },
-            help: (toolName) => {
-              const tool = findTool(toolName);
-              if (!tool) return null;
-              return {
-                name: tool.name,
-                qualifiedName: tool.qualifiedName,
-                description: tool.description,
-                parameters: tool.parameters,
-              };
-            },
-            call: (qualifiedName, args) => globalThis.__callMCPTool(qualifiedName, args ?? {}),
-            servers: () => Array.from(new Set(summaries.map((t) => t.server))),
-          };
+          globalThis.__workspaceFs = globalThis.fs;
         })();
       `,
-      { timeout: this.timeout },
-    );
+        { timeout: runtime.timeoutMs },
+      );
+    } catch (error) {
+      await this.dispose();
+      throw error;
+    }
+  }
+
+  async run(entryFile: string): Promise<void> {
+    await this.initialize();
+    const runtime = this.runtime!;
+    const executor = new CodeExecutor(runtime.isolate, runtime.context, this.options);
+    try {
+      await runtime.run(() => executor.execute(entryFile));
+    } finally {
+      await this.dispose();
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.runtime?.dispose();
+    this.runtime = undefined;
   }
 
   private buildParameterDocs(schema: any): Array<{

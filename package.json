@@ -1,6 +1,6 @@
 {
   "name": "kubeview-mcp",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Read-only MCP server enabling code-driven AI analysis of Kubernetes clusters",
   "homepage": "https://github.com/mikhae1/kubeview-mcp",
   "repository": {
@@ -40,12 +40,12 @@
   "scripts": {
     "clean": "node scripts/clean.js",
     "build": "npm run clean && node scripts/build-version.js && tsc -p tsconfig.build.json",
-    "dev": "tsx --watch src/cli/cli.ts",
+    "dev": "node --no-node-snapshot --import ./bin/node-environment.js --import tsx --watch src/cli/cli.ts",
     "start": "node bin/kubeview-mcp.js",
     "setup": "node bin/setup.js",
     "code-mode": "node bin/kubeview-mcp-code-mode.js",
-    "test": "jest",
-    "test:watch": "jest --watch",
+    "test": "node --no-node-snapshot --import ./bin/node-environment.js node_modules/jest/bin/jest.js",
+    "test:watch": "node --no-node-snapshot --import ./bin/node-environment.js node_modules/jest/bin/jest.js --watch",
     "lint": "eslint . --ext .ts",
     "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\"",
     "typecheck": "tsc --noEmit",
@@ -80,7 +80,7 @@
   "author": "mikhae1",
   "license": "MIT",
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^24.0.0 || ^26.0.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
@@ -104,7 +104,7 @@
     "@modelcontextprotocol/core": "^2.0.0",
     "@modelcontextprotocol/node": "^2.0.0",
     "@modelcontextprotocol/server": "^2.0.0",
-    "isolated-vm": "6.1.2",
+    "isolated-vm": "7.0.2",
     "typescript": "^5.8.3",
     "winston": "^3.17.0",
     "zod": "^4.4.3"

@@ -348,7 +348,7 @@ class SetupManager {
       "args": ["-y", "kubeview-mcp"],
       "env": {
         "KUBECONFIG": "$HOME/.kube/config",
-        "MCP_MODE": "all"
+        "MCP_MODE": "code"
       }
     }
   }

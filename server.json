@@ -7,12 +7,12 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/mikhae1/kubeview-mcp",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "kubeview-mcp",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "transport": {
         "type": "stdio"
       },
@@ -146,13 +146,6 @@
         {
           "name": "MCP_ALLOWED_ORIGINS",
           "description": "Comma-separated Origin allowlist for HTTP mode.",
-          "format": "string",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "KUBE_MCP_FORCE_VM_SANDBOX",
-          "description": "Force the standalone code-mode runtime to use node:vm instead of isolated-vm. Set to '1' to enable.",
           "format": "string",
           "isRequired": false,
           "isSecret": false

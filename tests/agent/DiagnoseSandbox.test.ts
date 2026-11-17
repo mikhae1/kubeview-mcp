@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync } from 'fs';
 import os from 'os';
 import path from 'path';
-import vm from 'node:vm';
-import { VmSandboxManager } from '../../src/agent/runtime/vm/VmSandboxManager.js';
+import { writeFileSync } from 'fs';
+import { IVMSandboxManager } from '../../src/agent/runtime/ivm/IVMSandboxManager.js';
 import { RunCodeTool } from '../../src/tools/RunCodeTool.js';
 import { ToolSchemaIntrospector } from '../../src/agent/codegen/ToolSchemaIntrospector.js';
 import { KubeDiagnoseTool } from '../../src/tools/kubernetes/KubeDiagnoseTool.js';
@@ -62,42 +62,18 @@ it('discovers, types, and invokes diagnosis through run_code', async () => {
   });
 });
 
-it('discovers and invokes diagnosis through the VM sandbox', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'diagnose-vm-'));
-  const runtime = new VmSandboxManager(bridge() as unknown as MCPBridge, { workspaceDir: dir });
-  try {
-    await (runtime as any).initialize();
-    const result = await vm.runInContext(code, (runtime as any).context);
-    expect(result).toMatchObject({
-      names: ['tools.kubernetes.diagnose'],
-      result: { health: 'healthy' },
-    });
-  } finally {
-    await runtime.dispose();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// Production selects isolated-vm on Node 24 with snapshots disabled.
-const nativeTest =
-  process.versions.node.startsWith('24.') && process.execArgv.includes('--no-node-snapshot')
-    ? it
-    : it.skip;
-nativeTest('discovers and invokes diagnosis through isolated-vm', async () => {
-  const { IVMSandboxManager } = await import('../../src/agent/runtime/ivm/IVMSandboxManager.js');
+it('discovers and invokes diagnosis through the standalone isolated runtime', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'diagnose-ivm-'));
-  const runtime = new IVMSandboxManager(bridge() as unknown as MCPBridge, {
+  const b = bridge();
+  const runtime = new IVMSandboxManager(b as unknown as MCPBridge, {
     workspaceDir: dir,
     timeoutMs: 5000,
-    logger: { debug: jest.fn() } as any,
   });
+  const entry = path.join(dir, 'main.ts');
+  writeFileSync(entry, `await tools.kubernetes.diagnose({ name: 'app' });`);
   try {
-    await runtime.initialize();
-    const result = await (runtime as any).context.eval(code, { promise: true, copy: true });
-    expect(result).toMatchObject({
-      names: ['tools.kubernetes.diagnose'],
-      result: { health: 'healthy' },
-    });
+    await runtime.run(entry);
+    expect(b.callTool).toHaveBeenCalledWith('cluster__kube_diagnose', { name: 'app' });
   } finally {
     await runtime.dispose();
     rmSync(dir, { recursive: true, force: true });

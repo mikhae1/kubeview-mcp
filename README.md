@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/kubeview-mcp)](https://www.npmjs.com/package/kubeview-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22-brightgreen)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/node-24%20%7C%2026%20LTS-brightgreen)](https://nodejs.org/)
 [![MCP](https://img.shields.io/badge/MCP-2026--07--28-0ea5e9)](https://modelcontextprotocol.io/specification/2026-07-28)
 
 Read-only [Model Context Protocol](https://modelcontextprotocol.io/) server for Kubernetes diagnostics. Instead of exposing dozens of tools, it gives the agent a sandboxed TypeScript runtime: a single `run_code` call can query Kubernetes, Helm, Argo Workflows, and Argo CD, correlate the results, and return only the answer. Intermediate payloads never pass through the model's context window. Based on the [code execution with MCP](https://www.anthropic.com/engineering/code-execution-with-mcp) pattern.
@@ -37,7 +37,7 @@ return Promise.all(
 
 ## Quick start
 
-**Prerequisites:** Node.js ≥ 22 and access to a cluster (`KUBECONFIG` or in-cluster service account).
+**Prerequisites:** Node.js 24 or 26 LTS and access to a cluster (`KUBECONFIG` or in-cluster service account). The repository's `.nvmrc` pins Node.js 26: run `nvm install && nvm use` before installing dependencies.
 
 ```bash
 npx -y kubeview-mcp
@@ -83,7 +83,6 @@ In Cursor, `/kubeview/code-mode` injects the typed API into context.
 | `MCP_ARGO_TOOLS`               | Argo override: `auto`, `on`, `off`                   | `auto`       |
 | `MCP_ARGOCD_TOOLS`             | Argo CD override: `auto`, `on`, `off`                | `auto`       |
 | `MCP_LOG_LEVEL`                | `error`, `warn`, `info`, `debug`                     | `info`       |
-| `KUBE_MCP_FORCE_VM_SANDBOX`    | Force `node:vm` in the standalone runtime            | unset        |
 
 ### HTTP transport
 
@@ -159,6 +158,20 @@ Inside `run_code`:
 - Progressive discovery: `tools.list()`, `tools.search()`, `tools.help()`, and `tools.disabled()` (the last reports *why* a capability was blocked).
 - Multi-cluster access: `tools.kubernetes.contexts()`, `tools.withContext(name)`, and per-call `context` arguments (see [Multiple clusters](#multiple-clusters)).
 - A locked-down runtime with only `console` and `tools` in scope — no filesystem, no network, no `process`.
+
+Both code-mode entry points require `isolated-vm`; there is no `node:vm` fallback, and the former `KUBE_MCP_FORCE_VM_SANDBOX` override has been removed. The npm launchers supply `--no-node-snapshot` automatically. When invoking built JavaScript directly, pass it yourself:
+
+```bash
+node --no-node-snapshot dist/src/cli/cli.js
+```
+
+Code mode is checked at server startup and requires Node.js 24 or 26 LTS. Unsupported Node.js versions are rejected before loading native code. After switching Node.js versions, run `npm ci` or `npm rebuild isolated-vm` with the selected version if the native addon cannot load. The npm launchers clear an inherited `ELECTRON_RUN_AS_NODE` flag when running under ordinary Node.js, so desktop clients do not make native addon discovery look for Electron builds.
+
+Missing native support or missing startup flags fail closed. Every execution gets a fresh isolate; tool arguments/results are copied, bridge handles remain private, and the isolate is disposed on completion or timeout. `sandbox.memoryLimitMb` (default 256, minimum 8) sets the V8 isolate memory limit and `sandbox.timeoutMs` (default 5000) bounds execution, including asynchronous waits. A timeout stops guest code; already-started host tool operations may still finish. The native memory limit is a V8 heap limit, not an operating-system process limit.
+
+The standalone `code-mode` CLI additionally exposes workspace file helpers. Entry files and relative imports must stay inside the configured workspace, including resolved symlink targets. Modules support asynchronous execution and JSON imports; circular imports are rejected.
+
+By default, the standalone CLI uses the same internal Kubernetes/Helm/Argo catalog as `run_code` in its own process. It does not spawn a second MCP server or recursively connect to `run_code`. An optional `servers` array in the standalone config connects to external MCP servers instead. The public MCP server remains in code mode by default.
 
 | Capability          | Inside `run_code`                | Top-level tool                                           |
 | ------------------- | -------------------------------- | -------------------------------------------------------- |

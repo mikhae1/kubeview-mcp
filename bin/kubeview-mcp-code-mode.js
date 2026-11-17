@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs';
 import { spawn, execSync } from 'child_process';
+import './node-environment.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,10 +38,9 @@ function runCodeMode() {
   const cliPath = ensureBuild();
   // Pass all arguments to the CLI
   const args = process.argv.slice(2);
-  const nodeMajor = Number.parseInt(process.versions.node.split('.')[0] || '', 10);
-  const nodeArgs = nodeMajor === 24 ? ['--no-node-snapshot', cliPath, ...args] : [cliPath, ...args];
+  const nodeArgs = ['--no-node-snapshot', cliPath, ...args];
 
-  const child = spawn('node', nodeArgs, {
+  const child = spawn(process.execPath, nodeArgs, {
     cwd: projectRoot,
     stdio: 'inherit',
     env: process.env,

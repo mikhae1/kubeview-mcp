@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Execute MCP `run_code` and standalone code mode in fresh `isolated-vm` isolates with copied tool data and private bridges. Remove the `node:vm` fallback and force-VM override; missing native support fails closed.
+- Apply isolate memory limits and dispose executions on completion, synchronous failures, or asynchronous wall-clock timeouts. Restrict standalone workspace reads, writes, and imports to resolved workspace paths.
+
+### Fixed
+- Upgrade `isolated-vm` to 7.0.2 for native Node.js 26 support; retain Node.js 24 support and raise the minimum supported Node.js version from 22 to 24.
+- Validate the native sandbox at code-mode server startup, require Node.js 24/26 LTS, and report concrete native-addon repair steps. Pin development to Node.js 26 and clear stale Electron flags in npm entry points.
+- Use the internal capability catalog for standalone code mode by default instead of connecting to a nested code-mode server that only exposes `run_code`. Keep external MCP server configuration optional.
+- Launch both npm code-mode entry points with `--no-node-snapshot` and await standalone asynchronous scripts, including their errors.
+- Pass `--no-node-snapshot` to the standalone CLI's own nested MCP server spawn (default config, example config, and schema default) so bridged `run_code` calls no longer fail with a missing-flag error.
+- Wait for the full piped stdin stream instead of racing a fixed 100ms timeout against `'end'`, preventing truncated input on slower producers.
+- Remove the stale `KUBE_MCP_FORCE_VM_SANDBOX` entry from `server.json`; the `node:vm` fallback it described was already removed.
+
+## [2.4.0] - 2026-11-17
+
+### Changed
+- **Update dependencies and enhance MCP publish functionality**
+- **Update CHANGELOG for v2.3.0 release, adding details on new features including opt-in paged Kubernetes resource discovery and per-call coverage tracking. Removed duplicate version entry.**
+
+
 ## [2.3.0] - 2026-10-17
 
 ### Added

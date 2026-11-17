@@ -3,6 +3,8 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import winston from 'winston';
 import { MCPBridge } from '../agent/bridge/MCPBridge.js';
+import { LocalToolBridge } from '../agent/bridge/LocalToolBridge.js';
+import { createInternalCatalog } from '../index.js';
 import { createSandboxManager } from '../agent/runtime/createSandboxManager.js';
 import {
   parseCodeModeConfig,
@@ -85,15 +87,34 @@ async function readStdin(): Promise<string | undefined> {
 
   return new Promise((resolve) => {
     let data = '';
-    process.stdin.setEncoding('utf-8');
-    process.stdin.on('data', (chunk) => {
-      data += chunk;
-    });
-    process.stdin.on('end', () => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idleTimer);
+      process.stdin.off('data', onData);
+      process.stdin.off('end', finish);
+      process.stdin.off('error', finish);
+      process.stdin.pause();
       resolve(data.trim() || undefined);
-    });
-    // Timeout for stdin read
-    setTimeout(() => resolve(data.trim() || undefined), 100);
+    };
+
+    const onData = (chunk: string) => {
+      data += chunk;
+      // Input is actually flowing, so stop guarding against the "nothing
+      // piped in" case below and wait for the stream to fully end instead.
+      clearTimeout(idleTimer);
+    };
+    process.stdin.setEncoding('utf-8');
+    process.stdin.on('data', onData);
+    process.stdin.on('end', finish);
+    process.stdin.on('error', finish);
+
+    // stdin can be non-TTY without anything actually being piped in (e.g. a
+    // redirected but already-closed descriptor). Give it a brief grace
+    // period to see whether any data shows up before falling back to
+    // running the default/flag-provided entry file instead.
+    const idleTimer = setTimeout(finish, 100);
   });
 }
 
@@ -121,45 +142,49 @@ async function main(): Promise<void> {
 
   await ensureWorkspaceStructure(workspaceDir, logger);
 
-  logger.info('Connecting to MCP servers...');
-  const bridge = new MCPBridge(toBridgeConfig(config), {
+  const bridgeOptions = {
     enablePII: config.enablePII,
     logger,
     deniedTools: [...PERMANENT_CODE_MODE_DENIALS, ...disabledTools],
-  });
-  await bridge.initialize();
+  };
+  const bridge = config.servers.length
+    ? new MCPBridge(toBridgeConfig(config), bridgeOptions)
+    : new LocalToolBridge((await createInternalCatalog()).server, bridgeOptions);
 
-  const sandbox = await createSandboxManager(bridge, {
-    workspaceDir,
-    memoryLimitMb: config.sandbox.memoryLimitMb,
-    timeoutMs: config.sandbox.timeoutMs,
-    logger,
-  });
-
-  // Determine what code to run
-  let entryFile: string;
+  let sandbox: Awaited<ReturnType<typeof createSandboxManager>> | undefined;
   let tempFile: string | undefined;
-
-  // Check for inline code, file path, or stdin
-  const stdinCode = await readStdin();
-  const code = options.code ?? stdinCode;
-
-  if (code) {
-    // Write inline code to temp file
-    tempFile = path.join(workspaceDir, `.temp-${Date.now()}.ts`);
-    const wrappedCode = wrapCode(code);
-    await fs.writeFile(tempFile, wrappedCode, 'utf-8');
-    entryFile = tempFile;
-    logger.info('Executing inline code...');
-  } else if (options.file) {
-    entryFile = path.resolve(options.file);
-    logger.info(`Executing file: ${entryFile}`);
-  } else {
-    entryFile = process.env.KUBE_MCP_AGENT_ENTRY || path.join(workspaceDir, 'main.ts');
-    logger.info(`Executing default entry: ${entryFile}`);
-  }
-
   try {
+    if (bridge instanceof MCPBridge) {
+      logger.info('Connecting to configured MCP servers...');
+      await bridge.initialize();
+    }
+    sandbox = await createSandboxManager(bridge, {
+      workspaceDir,
+      memoryLimitMb: config.sandbox.memoryLimitMb,
+      timeoutMs: config.sandbox.timeoutMs,
+      logger,
+    });
+
+    // Determine what code to run
+    let entryFile: string;
+
+    // Check for inline code, file path, or stdin
+    const code = options.code ?? (options.file ? undefined : await readStdin());
+
+    if (code) {
+      // Write inline code to temp file
+      tempFile = path.join(workspaceDir, `.temp-${Date.now()}.ts`);
+      await fs.writeFile(tempFile, code, 'utf-8');
+      entryFile = tempFile;
+      logger.info('Executing inline code...');
+    } else if (options.file) {
+      entryFile = path.resolve(options.file);
+      logger.info(`Executing file: ${entryFile}`);
+    } else {
+      entryFile = process.env.KUBE_MCP_AGENT_ENTRY || path.join(workspaceDir, 'main.ts');
+      logger.info(`Executing default entry: ${entryFile}`);
+    }
+
     await sandbox.run(entryFile);
   } finally {
     // Cleanup temp file
@@ -170,25 +195,9 @@ async function main(): Promise<void> {
         // Ignore cleanup errors
       }
     }
-    await sandbox.dispose();
+    await sandbox?.dispose();
     await bridge.close();
   }
-}
-
-/**
- * Wrap inline code in an async IIFE if it uses await at top level
- */
-function wrapCode(code: string): string {
-  // Check if code already has top-level structure
-  if (code.includes('async function main') || code.includes('void main()')) {
-    return code;
-  }
-
-  // Wrap in async IIFE to support top-level await
-  return `(async () => {
-${code}
-})().catch(console.error);
-`;
 }
 
 async function loadConfig(configPath: string, logger: winston.Logger): Promise<CodeModeConfig> {
@@ -202,14 +211,7 @@ async function loadConfig(configPath: string, logger: winston.Logger): Promise<C
         memoryLimitMb: 256,
         timeoutMs: 30000,
       },
-      servers: [
-        {
-          name: 'kubeview-mcp',
-          command: 'node',
-          args: ['./dist/src/cli/cli.js'],
-          timeoutMs: 30000,
-        },
-      ],
+      servers: [],
     };
   }
   const content = await fs.readFile(configPath, 'utf-8');

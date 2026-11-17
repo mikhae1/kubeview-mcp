@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import { execSync, spawn } from 'child_process';
 import fs from 'fs';
+import './node-environment.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -163,6 +164,17 @@ class KubeMCPCLI {
 
   // Run MCP server using the built index.js file
   async runServer(_args = []) {
+    // Native isolates require snapshots disabled, including the default MCP launcher.
+    if (!process.execArgv.includes('--no-node-snapshot') &&
+        !/(?:^|\s)--no-node-snapshot(?:\s|$)/.test(process.env.NODE_OPTIONS || '')) {
+      const child = spawn(process.execPath, ['--no-node-snapshot', ...process.execArgv, __filename, ...process.argv.slice(2)], {
+        stdio: 'inherit', env: process.env,
+      });
+      for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => child.kill(signal));
+      child.on('error', error => { console.error(error); process.exit(1); });
+      child.on('exit', code => process.exit(code ?? 1));
+      return;
+    }
     this.ensureBuild();
 
     const distDir = path.join(this.projectRoot, 'dist');
