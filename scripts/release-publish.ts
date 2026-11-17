@@ -179,6 +179,16 @@ function isDuplicateMcpVersion(output: string): boolean {
   return output.includes('invalid version: cannot publish duplicate version');
 }
 
+function isNpmVersionNotYetVisible(output: string): boolean {
+  return /NPM package '[^']+' exists, but version '[^']+' was not found/.test(output);
+}
+
+const DEFAULT_MCP_RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 30_000, 60_000];
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 type McpPublisherInvocation = {
   command: string;
   prefixArgs: string[];
@@ -306,13 +316,38 @@ function ensureMcpLogin(runner: Runner, serverName: string, homeDir?: string): v
 }
 
 export function publishMcp(
-  options: { runner?: Runner; cwd?: string; homeDir?: string } = {},
+  options: {
+    runner?: Runner;
+    cwd?: string;
+    homeDir?: string;
+    retryDelaysMs?: number[];
+    sleep?: (ms: number) => void;
+  } = {},
 ): 'published' | 'skipped' {
   const cwd = options.cwd || rootDir;
   const runner = options.runner || createRunner({ cwd });
+  const { retryDelaysMs = DEFAULT_MCP_RETRY_DELAYS_MS, sleep = sleepSync } = options;
   const serverName = readMcpServerName(cwd);
   ensureMcpLogin(runner, serverName, options.homeDir);
 
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return publishMcpOnce(runner);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (attempt >= retryDelaysMs.length || !isNpmVersionNotYetVisible(message)) {
+        throw error;
+      }
+      const delay = retryDelaysMs[attempt];
+      console.log(
+        `npm version not visible to the MCP registry yet, retrying in ${delay / 1000}s (${attempt + 1}/${retryDelaysMs.length})`,
+      );
+      sleep(delay);
+    }
+  }
+}
+
+function publishMcpOnce(runner: Runner): 'published' | 'skipped' {
   for (const invocation of getMcpPublisherInvocations()) {
     const [command, args] = buildMcpPublisherArgs(invocation, ['publish', 'server.json']);
     const result = runCommand(runner, command, args, { quiet: true });

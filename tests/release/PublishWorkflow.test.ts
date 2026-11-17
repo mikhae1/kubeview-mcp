@@ -160,6 +160,50 @@ describe('release publish workflow', () => {
     expect(stdoutSpy).not.toHaveBeenCalled();
   });
 
+  it('retries MCP publish while the new npm version propagates', () => {
+    const homeDir = createMcpPublisherHome({ loggedIn: true });
+    jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    let attempts = 0;
+    const runner = createRunner((command, args) => {
+      if (command === 'mcp-publisher' && args.join(' ') === 'publish server.json') {
+        attempts++;
+        return attempts < 3
+          ? {
+              status: 1,
+              stderr:
+                "NPM package 'kubeview-mcp' exists, but version '1.7.0' was not found (status: 404).",
+            }
+          : { status: 0 };
+      }
+      throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+    });
+    const sleep = jest.fn();
+
+    const result = publishMcp({ runner, homeDir, retryDelaysMs: [1, 2, 3], sleep });
+
+    expect(result).toBe('published');
+    expect(attempts).toBe(3);
+    expect(sleep.mock.calls).toEqual([[1], [2]]);
+  });
+
+  it('gives up MCP publish after exhausting npm propagation retries', () => {
+    const homeDir = createMcpPublisherHome({ loggedIn: true });
+    jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const runner = createRunner(() => ({
+      status: 1,
+      stderr: "NPM package 'kubeview-mcp' exists, but version '1.7.0' was not found (status: 404).",
+    }));
+    const sleep = jest.fn();
+
+    expect(() => publishMcp({ runner, homeDir, retryDelaysMs: [1], sleep })).toThrow(
+      /was not found/,
+    );
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(runner).toHaveBeenCalledTimes(2);
+  });
+
   it('pushes tags before starting standalone MCP publish', () => {
     const homeDir = createMcpPublisherHome({ loggedIn: true });
     const runner = createRunner((command, args) => {
