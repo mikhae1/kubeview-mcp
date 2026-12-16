@@ -20,12 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Wait for the full piped stdin stream instead of racing a fixed 100ms timeout against `'end'`, preventing truncated input on slower producers.
 - Remove the stale `KUBE_MCP_FORCE_VM_SANDBOX` entry from `server.json`; the `node:vm` fallback it described was already removed.
 
+## [2.4.1] - 2026-12-16
+
+### Changed
+- Security updates
+
 ## [2.4.0] - 2026-11-17
 
 ### Changed
 - **Update dependencies and enhance MCP publish functionality**
 - **Update CHANGELOG for v2.3.0 release, adding details on new features including opt-in paged Kubernetes resource discovery and per-call coverage tracking. Removed duplicate version entry.**
-
 
 ## [2.3.0] - 2026-10-17
 
